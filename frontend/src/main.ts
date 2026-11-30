@@ -4,6 +4,7 @@ import { createPinia } from 'pinia'
 import App from './App.vue'
 import router from './router'
 import { i18n, initLocale } from './i18n'
+import { initBranding } from './lib/branding'
 
 import './assets/fonts.css'
 // Oat UI from the pinned npm package (@knadh/oat); bundled by Vite, so it's still self-hosted.
@@ -18,5 +19,5 @@ app.use(createPinia())
 app.use(router)
 app.use(i18n)
 
-await initLocale()
+await Promise.all([initLocale(), initBranding()])
 app.mount('#app')

@@ -131,6 +131,10 @@ type IncomingTextMessage struct {
 			Type  string `json:"type,omitempty"`
 		} `json:"phones,omitempty"`
 	} `json:"contacts,omitempty"`
+
+	// Pre-downloaded media populated by non-Meta transports (e.g., QR gateway).
+	LocalMedia   *MediaInfo `json:"-"`
+	LocalCaption string     `json:"-"`
 }
 
 // storeContactBSUID saves the contact's BSUID when it is provided and changed.
@@ -160,6 +164,11 @@ func (a *App) processIncomingMessageFull(phoneNumberID string, msg IncomingTextM
 		a.Log.Error("WhatsApp account not found", "phone_id", phoneNumberID, "error", err)
 		return
 	}
+
+	a.processIncomingMessageForAccount(account, msg, profileName)
+}
+
+func (a *App) processIncomingMessageForAccount(account *models.WhatsAppAccount, msg IncomingTextMessage, profileName string) {
 
 	// Handle reaction messages specially - they update existing messages, not create new ones
 	if msg.Type == "reaction" && msg.Reaction != nil {
@@ -1403,6 +1412,12 @@ type ExtractedMessage struct {
 func (a *App) extractMessageContent(ctx context.Context, msg IncomingTextMessage, account *models.WhatsAppAccount) ExtractedMessage {
 	extracted := ExtractedMessage{
 		Type: msg.Type,
+	}
+
+	if msg.LocalMedia != nil {
+		extracted.Text = msg.LocalCaption
+		extracted.Media = msg.LocalMedia
+		return extracted
 	}
 
 	if msg.Type == "text" && msg.Text != nil {

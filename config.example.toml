@@ -1,15 +1,21 @@
-# Whatomate Configuration
+# WhatsMate Configuration
 # Copy this to config.toml and update values
 #
 # For Docker: use "db" and "redis" as hostnames
 # For local dev: use "localhost"
 
 [app]
-name = "Whatomate"  # Shown on the login page ("Welcome to <name>")
-logo_url = ""       # Login page logo URL; empty uses the default icon
-environment = "development"  # development, staging, production
+name = "WhatsMate"                        # Brand display name ("Welcome to <name>", page title)
+tagline = "WhatsApp Business Platform"    # Brand tagline / HTML meta description
+logo_url = ""                             # Custom brand logo URL; empty uses the default icon
+favicon_url = ""                          # Custom favicon URL; empty uses /favicon.svg
+primary_color = ""                        # Optional hex primary color for light mode (e.g. "#137a5a")
+primary_dark_color = ""                   # Optional hex primary color for dark mode (e.g. "#3ccf8e")
+website_url = "https://whatsmate.io/"     # Brand website URL for auth footer links
+hide_powered_by = false                   # Set true to hide "Powered by <name>" on login page
+environment = "development"               # development, staging, production
 debug = true
-encryption_key = ""  # AES-256 key for encrypting secrets at rest (32+ chars, required in production)
+encryption_key = ""                       # AES-256 key for encrypting secrets at rest (32+ chars, required in production)
 
 [server]
 host = "0.0.0.0"
@@ -24,9 +30,9 @@ allowed_origins = ""  # Comma-separated CORS origins (e.g., "https://app.example
 [database]
 host = "db"  # Use "localhost" for local development
 port = 5432
-user = "whatomate"
-password = "whatomate"
-name = "whatomate"
+user = "whatsmate"
+password = "whatsmate"
+name = "whatsmate"
 ssl_mode = "disable"
 max_open_conns = 25
 max_idle_conns = 5
@@ -62,6 +68,15 @@ base_url = "https://graph.facebook.com"
 app_id = ""      # Meta App ID for Embedded Signup
 app_secret = ""  # Meta App Secret
 config_id = ""  # WhatsApp Config ID for frontend login
+
+# External WhatsApp Web QR Gateway (WAHA, Evolution API, or generic Baileys bridge)
+[qr_gateway]
+enabled = false
+provider = "waha"         # waha, evolution, generic
+base_url = "http://localhost:3000"
+api_key = ""
+webhook_secret = ""       # Optional shared secret checked on POST /api/qr-webhook
+webhook_url = ""          # Optional explicit callback URL (e.g. "http://app:8080/api/qr-webhook" in Docker)
 
 # Auth cookie settings (tokens are stored in httpOnly cookies)
 [cookie]

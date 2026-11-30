@@ -1,8 +1,8 @@
 <a href="https://zerodha.tech"><img src="https://zerodha.tech/static/images/github-badge.svg" align="right" alt="Zerodha Tech Badge" /></a>
 
-# Whatomate
+# WhatsMate
 
-Modern, open-source WhatsApp Business Platform. Single binary app.
+Modern, open-source, white-label WhatsApp Business Platform (based on [Whatomate](https://github.com/shridarpatil/whatomate)). Single binary app.
 
 ![Dashboard](docs/public/images/dashboard-light.png#gh-light-mode-only)
 ![Dashboard](docs/public/images/dashboard-dark.png#gh-dark-mode-only)
@@ -103,18 +103,34 @@ cd whatomate
 
 # Production build (single binary with embedded frontend)
 make build-prod
-./whatomate server -migrate
+./whatsmate server -migrate
 ```
 
 See [configuration docs](https://shridarpatil.github.io/whatomate/getting-started/configuration/) for detailed setup options.
 
+## White-Label Configuration
+
+WhatsMate defaults to `WhatsMate` (`https://whatsmate.io/`) and can be rebranded at runtime via `config.toml` or `WHATSMATE_APP__*` environment variables (legacy `WHATOMATE_*` env vars remain supported):
+
+```toml
+[app]
+name = "WhatsMate"
+tagline = "WhatsApp Business Platform"
+logo_url = ""
+favicon_url = ""
+primary_color = ""       # Light mode hex override (e.g. "#137a5a")
+primary_dark_color = ""  # Dark mode hex override (e.g. "#3ccf8e")
+website_url = "https://whatsmate.io/"
+hide_powered_by = false
+```
+
 ## CLI Usage
 
 ```bash
-./whatomate server              # API + 1 worker (default)
-./whatomate server -workers=0   # API only
-./whatomate worker -workers=4   # Workers only (for scaling)
-./whatomate version             # Show version
+./whatsmate server              # API + 1 worker (default)
+./whatsmate server -workers=0   # API only
+./whatsmate worker -workers=4   # Workers only (for scaling)
+./whatsmate version             # Show version
 ```
 
 ## Developers

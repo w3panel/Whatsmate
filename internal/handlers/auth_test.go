@@ -413,7 +413,7 @@ func TestApp_GeneratedTokensAreValid(t *testing.T) {
 	assert.Equal(t, org.ID, accessClaims.OrganizationID)
 	assert.Equal(t, user.Email, accessClaims.Email)
 	assert.Equal(t, user.RoleID, accessClaims.RoleID)
-	assert.Equal(t, "whatomate", accessClaims.Issuer)
+	assert.Equal(t, "whatsmate", accessClaims.Issuer)
 
 	// Verify refresh token can be parsed
 	refreshToken, err := jwt.ParseWithClaims(refreshTokenStr, &middleware.JWTClaims{}, func(token *jwt.Token) (any, error) {

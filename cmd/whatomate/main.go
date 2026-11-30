@@ -23,6 +23,7 @@ import (
 	"github.com/shridarpatil/whatomate/internal/tts"
 	"github.com/shridarpatil/whatomate/internal/websocket"
 	"github.com/shridarpatil/whatomate/internal/worker"
+	"github.com/shridarpatil/whatomate/pkg/waqr"
 	"github.com/shridarpatil/whatomate/pkg/whatsapp"
 	"github.com/valyala/fasthttp"
 	"github.com/zerodha/fastglue"
@@ -46,7 +47,7 @@ func main() {
 	case "worker":
 		runWorker(os.Args[2:])
 	case "version":
-		fmt.Printf("Whatomate %s (built %s)\n", Version, BuildTime)
+		fmt.Printf("WhatsMate %s (built %s)\n", Version, BuildTime)
 	case "help", "-h", "--help":
 		printUsage()
 	default:
@@ -57,10 +58,10 @@ func main() {
 }
 
 func printUsage() {
-	fmt.Println(`Whatomate - WhatsApp Business API Platform
+	fmt.Println(`WhatsMate - WhatsApp Business API Platform
 
 Usage:
-  whatomate <command> [options]
+  whatsmate <command> [options]
 
 Commands:
   server    Start the API server (with optional embedded workers)
@@ -78,16 +79,16 @@ Worker Options:
   -workers int      Number of workers to run (default 1)
 
 Examples:
-  whatomate server                     # API + 1 embedded worker
-  whatomate server -workers 0          # API only (no workers)
-  whatomate server -workers 4          # API + 4 embedded workers
-  whatomate server -migrate            # Run migrations and start server
-  whatomate worker -workers 4          # 4 workers only (no API)
+  whatsmate server                     # API + 1 embedded worker
+  whatsmate server -workers 0          # API only (no workers)
+  whatsmate server -workers 4          # API + 4 embedded workers
+  whatsmate server -migrate            # Run migrations and start server
+  whatsmate worker -workers 4          # 4 workers only (no API)
 
 Deployment Scenarios:
-  All-in-one:    whatomate server
-  Separate:      whatomate server -workers 0  (on API server)
-                 whatomate worker -workers 4  (on worker server)`)
+  All-in-one:    whatsmate server
+  Separate:      whatsmate server -workers 0  (on API server)
+                 whatsmate worker -workers 4  (on worker server)`)
 }
 
 // ============================================================================
@@ -107,10 +108,10 @@ func runServer(args []string) {
 		Level:           logf.DebugLevel,
 		EnableCaller:    true,
 		TimestampFormat: "2006-01-02 15:04:05",
-		DefaultFields:   []any{"app", "whatomate"},
+		DefaultFields:   []any{"app", "whatsmate"},
 	})
 
-	lo.Info("Starting Whatomate server...", "version", Version)
+	lo.Info("Starting WhatsMate server...", "version", Version)
 
 	// Load configuration
 	cfg, err := config.Load(*configPath)
@@ -141,7 +142,7 @@ func runServer(args []string) {
 		lo = logf.New(logf.Opts{
 			Level:           logf.InfoLevel,
 			TimestampFormat: "2006-01-02 15:04:05",
-			DefaultFields:   []any{"app", "whatomate"},
+			DefaultFields:   []any{"app", cfg.App.BrandSlug()},
 		})
 	}
 
@@ -199,6 +200,7 @@ func runServer(args []string) {
 		Redis:      rdb,
 		Log:        lo,
 		WhatsApp:   waClient,
+		QRClient:   waqr.New(lo),
 		WSHub:      wsHub,
 		Queue:      jobQueue,
 		HTTPClient: httpClient,
@@ -259,7 +261,7 @@ func runServer(args []string) {
 		ReadTimeout:        time.Duration(cfg.Server.ReadTimeout) * time.Second,
 		WriteTimeout:       time.Duration(cfg.Server.WriteTimeout) * time.Second,
 		MaxRequestBodySize: 15 * 1024 * 1024,
-		Name:               "Whatomate",
+		Name:               cfg.App.BrandName(),
 	}
 
 	// Start server in goroutine
@@ -356,10 +358,10 @@ func runWorker(args []string) {
 		Level:           logf.DebugLevel,
 		EnableCaller:    true,
 		TimestampFormat: "2006-01-02 15:04:05",
-		DefaultFields:   []any{"app", "whatomate-worker"},
+		DefaultFields:   []any{"app", "whatsmate-worker"},
 	})
 
-	lo.Info("Starting Whatomate worker...", "version", Version)
+	lo.Info("Starting WhatsMate worker...", "version", Version)
 
 	// Load configuration
 	cfg, err := config.Load(*configPath)
@@ -372,7 +374,7 @@ func runWorker(args []string) {
 		lo = logf.New(logf.Opts{
 			Level:           logf.InfoLevel,
 			TimestampFormat: "2006-01-02 15:04:05",
-			DefaultFields:   []any{"app", "whatomate-worker"},
+			DefaultFields:   []any{"app", cfg.App.BrandSlug() + "-worker"},
 		})
 	}
 
@@ -446,9 +448,10 @@ func runWorker(args []string) {
 // ============================================================================
 
 func setupRoutes(g *fastglue.Fastglue, app *handlers.App, lo logf.Logger, basePath string, rdb *redis.Client, cfg *config.Config) {
-	// Health check
+	// Health check & public branding
 	g.GET("/health", app.HealthCheck)
 	g.GET("/ready", app.ReadyCheck)
+	g.GET("/api/branding", app.GetBranding)
 
 	g.GET("/api/embedded-signup/config", app.GetEmbeddedSignupConfig)
 
@@ -495,9 +498,10 @@ func setupRoutes(g *fastglue.Fastglue, app *handlers.App, lo logf.Logger, basePa
 		g.GET("/api/auth/sso/{provider}/callback", app.CallbackSSO)
 	}
 
-	// Webhook routes (public - for Meta)
+	// Webhook routes (public - for Meta and QR gateways)
 	g.GET("/api/webhook", app.WebhookVerify)
 	g.POST("/api/webhook", app.WebhookHandler)
+	g.POST("/api/qr-webhook", app.QRWebhookHandler)
 
 	// WebSocket route (auth via message-based flow after upgrade)
 	g.GET("/ws", app.WebSocketHandler)
@@ -511,9 +515,9 @@ func setupRoutes(g *fastglue.Fastglue, app *handlers.App, lo logf.Logger, basePa
 		}
 		path := string(r.RequestCtx.Path())
 		// Skip auth for public routes
-		if path == "/health" || path == "/ready" ||
+		if path == "/health" || path == "/ready" || path == "/api/branding" ||
 			path == "/api/auth/login" || path == "/api/auth/register" || path == "/api/auth/refresh" ||
-			path == "/api/auth/logout" || path == "/api/webhook" || path == "/ws" {
+			path == "/api/auth/logout" || path == "/api/webhook" || path == "/api/qr-webhook" || path == "/ws" {
 			return r
 		}
 		// Skip auth for SSO routes (they handle their own auth via state tokens)
@@ -603,12 +607,18 @@ func setupRoutes(g *fastglue.Fastglue, app *handlers.App, lo logf.Logger, basePa
 	g.DELETE("/api/api-keys/{id}", app.DeleteAPIKey)
 
 	// Accounts
+	g.GET("/api/qr-gateway/config", app.GetQRGatewayConfig)
 	g.GET("/api/accounts", app.ListAccounts)
 	g.POST("/api/accounts", app.CreateAccount)
+	g.POST("/api/accounts/qr", app.CreateQRAccount)
 	g.POST("/api/accounts/exchange-token", app.ExchangeToken) // Embedded signup
 	g.GET("/api/accounts/{id}", app.GetAccount)
 	g.PUT("/api/accounts/{id}", app.UpdateAccount)
 	g.DELETE("/api/accounts/{id}", app.DeleteAccount)
+	g.GET("/api/accounts/{id}/qr", app.GetQRCode)
+	g.POST("/api/accounts/{id}/qr/reconnect", app.ReconnectQRSession)
+	g.POST("/api/accounts/{id}/qr/disconnect", app.DisconnectQRSession)
+	g.POST("/api/accounts/{id}/qr/logout", app.LogoutQRSession)
 	g.POST("/api/accounts/{id}/register", app.RegisterPhoneNumber) // Embedded signup manual/2fa registration
 	g.POST("/api/accounts/{id}/test", app.TestAccountConnection)
 	g.POST("/api/accounts/{id}/subscribe", app.SubscribeApp)
@@ -866,7 +876,16 @@ func setupRoutes(g *fastglue.Fastglue, app *handlers.App, lo logf.Logger, basePa
 	// Serve embedded frontend (SPA)
 	if frontend.IsEmbedded() {
 		lo.Info("Serving embedded frontend", "base_path", basePath)
-		frontendHandler := frontend.Handler(basePath, frontend.Branding{Name: cfg.App.Name, LogoURL: cfg.App.LogoURL})
+		frontendHandler := frontend.Handler(basePath, frontend.Branding{
+			Name:             cfg.App.BrandName(),
+			Tagline:          cfg.App.Tagline,
+			LogoURL:          cfg.App.LogoURL,
+			FaviconURL:       cfg.App.FaviconURL,
+			PrimaryColor:     cfg.App.PrimaryColor,
+			PrimaryDarkColor: cfg.App.PrimaryDarkColor,
+			WebsiteURL:       cfg.App.WebsiteURL,
+			HidePoweredBy:    cfg.App.HidePoweredBy,
+		})
 		// Catch-all for frontend routes
 		g.GET("/{path:*}", func(r *fastglue.Request) error {
 			frontendHandler(r.RequestCtx)

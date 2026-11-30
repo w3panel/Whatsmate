@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -143,6 +144,35 @@ func (a *App) DownloadAndSaveMedia(ctx context.Context, mediaID string, mimeType
 	return relativePath, nil
 }
 
+var (
+	errInvalidMediaPath = errors.New("invalid file path")
+	errMediaNotFound    = errors.New("file not found")
+)
+
+// readLocalMediaBytes safely reads a stored media file relative to the media storage root,
+// rejecting directory traversal and symlinks.
+func (a *App) readLocalMediaBytes(relPath string) ([]byte, error) {
+	filePath := filepath.Clean(relPath)
+	baseDir, err := filepath.Abs(a.getMediaStoragePath())
+	if err != nil {
+		return nil, fmt.Errorf("storage configuration error: %w", err)
+	}
+	fullPath, err := filepath.Abs(filepath.Join(baseDir, filePath))
+	if err != nil || !strings.HasPrefix(fullPath, baseDir+string(os.PathSeparator)) {
+		return nil, errInvalidMediaPath
+	}
+
+	info, err := os.Lstat(fullPath)
+	if err != nil {
+		return nil, errMediaNotFound
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return nil, errInvalidMediaPath
+	}
+
+	return os.ReadFile(fullPath)
+}
+
 // ServeMedia serves media files from local storage
 // Only authorized users who have access to the message can view the media
 func (a *App) ServeMedia(r *fastglue.Request) error {
@@ -192,32 +222,18 @@ func (a *App) ServeMedia(r *fastglue.Request) error {
 		return r.SendErrorEnvelope(fasthttp.StatusNotFound, "No media found", nil, "")
 	}
 
-	// Security: prevent directory traversal and symlink attacks
 	filePath := filepath.Clean(message.MediaURL)
-	baseDir, err := filepath.Abs(a.getMediaStoragePath())
+	data, err := a.readLocalMediaBytes(message.MediaURL)
 	if err != nil {
-		a.Log.Error("Storage configuration error", "error", err)
-		return r.SendErrorEnvelope(fasthttp.StatusInternalServerError, "Storage configuration error", nil, "")
-	}
-	fullPath, err := filepath.Abs(filepath.Join(baseDir, filePath))
-	if err != nil || !strings.HasPrefix(fullPath, baseDir+string(os.PathSeparator)) {
-		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, "Invalid file path", nil, "")
-	}
-
-	// Reject symlinks
-	info, err := os.Lstat(fullPath)
-	if err != nil {
-		return r.SendErrorEnvelope(fasthttp.StatusNotFound, "File not found", nil, "")
-	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, "Invalid file path", nil, "")
-	}
-
-	// Read file
-	data, err := os.ReadFile(fullPath)
-	if err != nil {
-		a.Log.Error("Failed to read media file", "path", fullPath, "error", err)
-		return r.SendErrorEnvelope(fasthttp.StatusInternalServerError, "Failed to read file", nil, "")
+		switch {
+		case errors.Is(err, errInvalidMediaPath):
+			return r.SendErrorEnvelope(fasthttp.StatusBadRequest, "Invalid file path", nil, "")
+		case errors.Is(err, errMediaNotFound):
+			return r.SendErrorEnvelope(fasthttp.StatusNotFound, "File not found", nil, "")
+		default:
+			a.Log.Error("Failed to read media file", "path", filePath, "error", err)
+			return r.SendErrorEnvelope(fasthttp.StatusInternalServerError, "Failed to read file", nil, "")
+		}
 	}
 
 	// Determine content type from extension

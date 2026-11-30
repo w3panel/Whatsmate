@@ -156,14 +156,18 @@ func (a *App) SendOutgoingMessage(ctx context.Context, req OutgoingMessageReques
 
 	// 2. Define the send function based on message type
 	sendFn := func(sendCtx context.Context) (string, error) {
-		waAccount := a.toWhatsAppAccount(req.Account)
-		rcpt := whatsapp.Recipient{Phone: req.Contact.PhoneNumber, BSUID: req.Contact.BSUID}
-
 		// Get reply-to message ID if this is a reply
 		var replyToMsgID string
 		if req.ReplyToMessage != nil && req.ReplyToMessage.WhatsAppMessageID != "" {
 			replyToMsgID = req.ReplyToMessage.WhatsAppMessageID
 		}
+
+		if req.Account.IsQR() {
+			return a.sendQROutgoingMessage(sendCtx, req, replyToMsgID)
+		}
+
+		waAccount := a.toWhatsAppAccount(req.Account)
+		rcpt := whatsapp.Recipient{Phone: req.Contact.PhoneNumber, BSUID: req.Contact.BSUID}
 
 		switch req.Type {
 		case models.MessageTypeText:
@@ -829,6 +833,9 @@ func (a *App) SendTemplateMessage(r *fastglue.Request) error {
 	account, err := a.resolveWhatsAppAccount(orgID, accountName)
 	if err != nil {
 		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, err.Error(), nil, "")
+	}
+	if account.IsQR() {
+		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, "Meta message templates require a Cloud API account", nil, "")
 	}
 
 	// Extract parameter names and resolve values

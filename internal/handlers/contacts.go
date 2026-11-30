@@ -521,6 +521,25 @@ func (a *App) markMessagesAsRead(orgID uuid.UUID, contactID uuid.UUID, contact *
 					ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 					defer cancel()
 
+					if account.IsQR() {
+						gwCfg, gwErr := a.resolveQRGatewayConfig(account)
+						if gwErr != nil {
+							a.Log.Error("Failed to resolve QR config for read receipt", "error", gwErr)
+							return
+						}
+						for _, msg := range unreadMessages {
+							if ctx.Err() != nil {
+								return
+							}
+							if msg.WhatsAppMessageID != "" {
+								if err := a.qrClient().MarkRead(ctx, gwCfg, account.GatewaySession, contact.PhoneNumber, msg.WhatsAppMessageID); err != nil {
+									a.Log.Error("Failed to send QR read receipt", "error", err, "message_id", msg.WhatsAppMessageID)
+								}
+							}
+						}
+						return
+					}
+
 					waAccount := a.toWhatsAppAccount(account)
 					for _, msg := range unreadMessages {
 						// Check if context was cancelled
@@ -1087,6 +1106,20 @@ func (a *App) SendReaction(r *fastglue.Request) error {
 func (a *App) sendWhatsAppReaction(account *models.WhatsAppAccount, contact *models.Contact, message *models.Message, emoji string) {
 	if message.WhatsAppMessageID == "" {
 		a.Log.Warn("Cannot send reaction - message has no WhatsApp ID", "message_id", message.ID)
+		return
+	}
+
+	if account.IsQR() {
+		gwCfg, err := a.resolveQRGatewayConfig(account)
+		if err != nil {
+			a.Log.Error("Failed to resolve QR gateway config for reaction", "error", err)
+			return
+		}
+		if err := a.qrClient().SendReaction(context.Background(), gwCfg, account.GatewaySession, contact.PhoneNumber, message.WhatsAppMessageID, emoji); err != nil {
+			a.Log.Error("Failed to send QR reaction", "error", err, "message_id", message.WhatsAppMessageID)
+			return
+		}
+		a.Log.Info("QR reaction sent successfully", "message_id", message.WhatsAppMessageID, "emoji", emoji)
 		return
 	}
 

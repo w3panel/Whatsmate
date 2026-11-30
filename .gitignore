@@ -1,6 +1,7 @@
 # Binaries
 /server
 /whatomate
+/whatsmate
 bin/
 *.exe
 *.exe~
@@ -35,6 +36,13 @@ frontend/node_modules/
 frontend/dist/
 frontend/.env.local
 frontend/.env.*.local
+
+# Landing website (Next.js)
+website/node_modules/
+website/.next/
+website/out/
+website/.env.local
+website/.env.*.local
 
 # Playwright
 frontend/playwright-report/

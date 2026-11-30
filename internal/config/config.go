@@ -33,6 +33,18 @@ type Config struct {
 	Cookie       CookieConfig       `koanf:"cookie"`
 	Calling      CallingConfig      `koanf:"calling"`
 	TTS          TTSConfig          `koanf:"tts"`
+	QRGateway    QRGatewayConfig    `koanf:"qr_gateway"`
+}
+
+// QRGatewayConfig holds settings for connecting WhatsApp via an external
+// WhatsApp Web QR gateway (such as WAHA, Evolution API, or a generic bridge).
+type QRGatewayConfig struct {
+	Enabled       bool   `koanf:"enabled"`
+	Provider      string `koanf:"provider"`       // "waha" (default), "evolution", "generic"
+	BaseURL       string `koanf:"base_url"`       // e.g. "http://localhost:3000" or "http://waha:3000"
+	APIKey        string `koanf:"api_key"`        // Optional gateway API key
+	WebhookSecret string `koanf:"webhook_secret"` // Optional shared secret for incoming gateway webhooks
+	WebhookURL    string `koanf:"webhook_url"`    // Optional explicit callback URL for gateway->app webhooks (e.g. "http://app:8080/api/qr-webhook" in Docker)
 }
 
 type TTSConfig struct {
@@ -103,11 +115,17 @@ type CallingConfig struct {
 }
 
 type AppConfig struct {
-	Name          string `koanf:"name"`        // Shown on the login page ("Welcome to <name>")
-	LogoURL       string `koanf:"logo_url"`    // Login page logo; empty uses the default icon
-	Environment   string `koanf:"environment"` // development, staging, production
-	Debug         bool   `koanf:"debug"`
-	EncryptionKey string `koanf:"encryption_key"` // AES-256 key for encrypting secrets at rest
+	Name             string `koanf:"name"`               // Brand display name (default: "WhatsMate")
+	Tagline          string `koanf:"tagline"`            // Brand tagline / HTML meta description
+	LogoURL          string `koanf:"logo_url"`           // Custom brand logo URL; empty uses the default icon
+	FaviconURL       string `koanf:"favicon_url"`        // Custom favicon URL; empty uses /favicon.svg
+	PrimaryColor     string `koanf:"primary_color"`      // Optional hex primary color for light mode
+	PrimaryDarkColor string `koanf:"primary_dark_color"` // Optional hex primary color for dark mode
+	WebsiteURL       string `koanf:"website_url"`        // Brand website URL (default: "https://whatsmate.io/")
+	HidePoweredBy    bool   `koanf:"hide_powered_by"`    // Hide "Powered by <name>" footer on auth pages
+	Environment      string `koanf:"environment"`        // development, staging, production
+	Debug            bool   `koanf:"debug"`
+	EncryptionKey    string `koanf:"encryption_key"`     // AES-256 key for encrypting secrets at rest
 }
 
 type ServerConfig struct {
@@ -115,7 +133,7 @@ type ServerConfig struct {
 	Port         int    `koanf:"port"`
 	ReadTimeout  int    `koanf:"read_timeout"`
 	WriteTimeout int    `koanf:"write_timeout"`
-	BasePath     string `koanf:"base_path"`  // Base path for frontend (e.g., "/whatomate" for proxy pass)
+	BasePath     string `koanf:"base_path"`  // Base path for frontend (e.g., "/whatsmate" for proxy pass)
 	PublicURL    string `koanf:"public_url"` // Public origin users reach the app at (e.g., "https://chat.example.com"); used for SSO callback URLs
 
 	// OutboundAllowCIDRs are private ranges that user- or admin-supplied URLs
@@ -200,6 +218,64 @@ type RateLimitConfig struct {
 	APIWindowSeconds    int  `koanf:"api_window_seconds"`
 }
 
+const (
+	DefaultAppName       = "WhatsMate"
+	DefaultAppTagline    = "WhatsApp Business Platform"
+	DefaultAppWebsiteURL = "https://whatsmate.io/"
+	DefaultAppSlug       = "whatsmate"
+)
+
+// BrandName returns the configured brand display name, falling back to DefaultAppName.
+func (a AppConfig) BrandName() string {
+	if name := strings.TrimSpace(a.Name); name != "" {
+		return name
+	}
+	return DefaultAppName
+}
+
+// BrandSlug returns a lowercase alphanumeric/hyphen identifier derived from the
+// configured brand name (used for service names, JWT issuers, and logs).
+func (a AppConfig) BrandSlug() string {
+	var b strings.Builder
+	lastDash := false
+	for _, r := range strings.ToLower(a.BrandName()) {
+		switch {
+		case (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9'):
+			b.WriteRune(r)
+			lastDash = false
+		case (r == ' ' || r == '-' || r == '_') && b.Len() > 0 && !lastDash:
+			b.WriteByte('-')
+			lastDash = true
+		}
+	}
+	slug := strings.Trim(b.String(), "-")
+	if slug == "" {
+		return DefaultAppSlug
+	}
+	return slug
+}
+
+// WebhookUserAgent returns a header-safe User-Agent value for outbound webhooks.
+func (a AppConfig) WebhookUserAgent() string {
+	var b strings.Builder
+	for _, r := range a.BrandName() {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
+			b.WriteRune(r)
+		}
+	}
+	token := b.String()
+	if token == "" {
+		token = DefaultAppName
+	}
+	return token + "-Webhook/1.0"
+}
+
+func loadEnvWithPrefix(k *koanf.Koanf, prefix string) error {
+	return k.Load(env.Provider(prefix, ".", func(s string) string {
+		return strings.ReplaceAll(strings.ToLower(strings.TrimPrefix(s, prefix)), "__", ".")
+	}), nil)
+}
+
 // Load loads configuration from file and environment variables
 func Load(configPath string) (*Config, error) {
 	k := koanf.New(".")
@@ -211,18 +287,20 @@ func Load(configPath string) (*Config, error) {
 		}
 	}
 
-	// Load from environment variables (WHATOMATE_ prefix). A DOUBLE underscore
-	// separates config levels; single underscores are preserved as part of the
-	// key. This is required because both section and field names contain
-	// underscores (e.g. default_admin, rate_limit, whatsapp.app_id) — collapsing
-	// every "_" to "." would mangle them (whatsapp.app_id -> whatsapp.app.id), so
-	// those keys could never be set via env.
-	// e.g. WHATOMATE_DATABASE__HOST -> database.host
-	//      WHATOMATE_WHATSAPP__APP_ID -> whatsapp.app_id
-	//      WHATOMATE_DEFAULT_ADMIN__EMAIL -> default_admin.email
-	if err := k.Load(env.Provider("WHATOMATE_", ".", func(s string) string {
-		return strings.ReplaceAll(strings.ToLower(strings.TrimPrefix(s, "WHATOMATE_")), "__", ".")
-	}), nil); err != nil {
+	// Load from environment variables (WHATSMATE_ primary prefix, with WHATOMATE_
+	// loaded first for backwards compatibility). A DOUBLE underscore separates
+	// config levels; single underscores are preserved as part of the key. This
+	// is required because both section and field names contain underscores
+	// (e.g. default_admin, rate_limit, whatsapp.app_id) — collapsing every "_"
+	// to "." would mangle them (whatsapp.app_id -> whatsapp.app.id), so those
+	// keys could never be set via env.
+	// e.g. WHATSMATE_DATABASE__HOST -> database.host
+	//      WHATSMATE_WHATSAPP__APP_ID -> whatsapp.app_id
+	//      WHATSMATE_DEFAULT_ADMIN__EMAIL -> default_admin.email
+	if err := loadEnvWithPrefix(k, "WHATOMATE_"); err != nil {
+		return nil, err
+	}
+	if err := loadEnvWithPrefix(k, "WHATSMATE_"); err != nil {
 		return nil, err
 	}
 
@@ -276,7 +354,13 @@ func normalizePublicURL(raw string) (string, error) {
 
 func setDefaults(cfg *Config) {
 	if cfg.App.Name == "" {
-		cfg.App.Name = "Whatomate"
+		cfg.App.Name = DefaultAppName
+	}
+	if cfg.App.Tagline == "" {
+		cfg.App.Tagline = DefaultAppTagline
+	}
+	if cfg.App.WebsiteURL == "" {
+		cfg.App.WebsiteURL = DefaultAppWebsiteURL
 	}
 	if cfg.App.Environment == "" {
 		cfg.App.Environment = "development"
@@ -371,5 +455,8 @@ func setDefaults(cfg *Config) {
 	}
 	if cfg.Calling.TransferTimeoutSecs == 0 {
 		cfg.Calling.TransferTimeoutSecs = 120
+	}
+	if cfg.QRGateway.Provider == "" {
+		cfg.QRGateway.Provider = "waha"
 	}
 }

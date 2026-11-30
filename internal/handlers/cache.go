@@ -30,6 +30,7 @@ const (
 	flowsCachePrefix           = "chatbot:flows:"
 	keywordRulesCachePrefix    = "chatbot:keywords:"
 	whatsappAccountCachePrefix = "whatsapp:account:"
+	qrSessionCachePrefix       = "whatsapp:qr_session:"
 	webhooksCachePrefix        = "webhooks:"
 	slaSettingsCacheKey        = "chatbot:sla_enabled_settings"
 	aiContextsCachePrefix      = "chatbot:ai_contexts:"
@@ -203,51 +204,73 @@ func (a *App) deleteKeysByPattern(ctx context.Context, pattern string) {
 	}
 }
 
-// whatsAppAccountCache is used for caching since AccessToken, AppSecret, and Pin have json:"-" tag
+// whatsAppAccountCache is used for caching since AccessToken, AppSecret, Pin, and GatewayAPIKey have json:"-" tag
 type whatsAppAccountCache struct {
 	models.WhatsAppAccount
-	AccessToken string `json:"access_token"`
-	AppSecret   string `json:"app_secret"`
-	Pin         string `json:"pin"`
+	AccessToken   string `json:"access_token"`
+	AppSecret     string `json:"app_secret"`
+	Pin           string `json:"pin"`
+	GatewayAPIKey string `json:"gateway_api_key"`
+}
+
+func (a *App) cacheAndDecryptAccount(cacheKey string, account *models.WhatsAppAccount) {
+	cacheData := whatsAppAccountCache{
+		WhatsAppAccount: *account,
+		AccessToken:     account.AccessToken,
+		AppSecret:       account.AppSecret,
+		Pin:             account.Pin,
+		GatewayAPIKey:   account.GatewayAPIKey,
+	}
+	if data, err := json.Marshal(cacheData); err == nil {
+		a.Redis.Set(context.Background(), cacheKey, data, whatsappAccountCacheTTL)
+	}
+	a.decryptAccountSecrets(account)
+}
+
+func (a *App) getCachedAccountByKey(cacheKey string) (*models.WhatsAppAccount, bool) {
+	cached, err := a.Redis.Get(context.Background(), cacheKey).Result()
+	if err != nil || cached == "" {
+		return nil, false
+	}
+	var cacheData whatsAppAccountCache
+	if err := json.Unmarshal([]byte(cached), &cacheData); err != nil {
+		return nil, false
+	}
+	cacheData.WhatsAppAccount.AccessToken = cacheData.AccessToken
+	cacheData.WhatsAppAccount.AppSecret = cacheData.AppSecret
+	cacheData.WhatsAppAccount.Pin = cacheData.Pin
+	cacheData.WhatsAppAccount.GatewayAPIKey = cacheData.GatewayAPIKey
+	a.decryptAccountSecrets(&cacheData.WhatsAppAccount)
+	return &cacheData.WhatsAppAccount, true
 }
 
 // getWhatsAppAccountCached retrieves WhatsApp account by phone_id from cache or database
 func (a *App) getWhatsAppAccountCached(phoneID string) (*models.WhatsAppAccount, error) {
-	ctx := context.Background()
 	cacheKey := fmt.Sprintf("%s%s", whatsappAccountCachePrefix, phoneID)
-
-	// Try cache first
-	cached, err := a.Redis.Get(ctx, cacheKey).Result()
-	if err == nil && cached != "" {
-		var cacheData whatsAppAccountCache
-		if err := json.Unmarshal([]byte(cached), &cacheData); err == nil {
-			cacheData.WhatsAppAccount.AccessToken = cacheData.AccessToken
-			cacheData.WhatsAppAccount.AppSecret = cacheData.AppSecret
-			cacheData.WhatsAppAccount.Pin = cacheData.Pin
-			a.decryptAccountSecrets(&cacheData.WhatsAppAccount)
-			return &cacheData.WhatsAppAccount, nil
-		}
+	if acc, ok := a.getCachedAccountByKey(cacheKey); ok {
+		return acc, nil
 	}
 
-	// Cache miss - fetch from database
 	var account models.WhatsAppAccount
 	if err := a.DB.Where("phone_id = ?", phoneID).First(&account).Error; err != nil {
 		return nil, err
 	}
+	a.cacheAndDecryptAccount(cacheKey, &account)
+	return &account, nil
+}
 
-	// Cache the result (include AccessToken, AppSecret, and Pin explicitly since they have json:"-")
-	cacheData := whatsAppAccountCache{
-		WhatsAppAccount: account,
-		AccessToken:     account.AccessToken,
-		AppSecret:       account.AppSecret,
-		Pin:             account.Pin,
-	}
-	if data, err := json.Marshal(cacheData); err == nil {
-		a.Redis.Set(ctx, cacheKey, data, whatsappAccountCacheTTL)
+// getWhatsAppAccountByQRSessionCached retrieves a QR WhatsApp account by gateway_session.
+func (a *App) getWhatsAppAccountByQRSessionCached(session string) (*models.WhatsAppAccount, error) {
+	cacheKey := fmt.Sprintf("%s%s", qrSessionCachePrefix, session)
+	if acc, ok := a.getCachedAccountByKey(cacheKey); ok {
+		return acc, nil
 	}
 
-	// Decrypt secrets before returning
-	a.decryptAccountSecrets(&account)
+	var account models.WhatsAppAccount
+	if err := a.DB.Where("gateway_session = ? AND connection_type = ?", session, models.ConnectionTypeQR).First(&account).Error; err != nil {
+		return nil, err
+	}
+	a.cacheAndDecryptAccount(cacheKey, &account)
 	return &account, nil
 }
 
@@ -259,9 +282,20 @@ func (a *App) decryptAccountSecrets(account *models.WhatsAppAccount) {
 
 // InvalidateWhatsAppAccountCache invalidates the WhatsApp account cache
 func (a *App) InvalidateWhatsAppAccountCache(phoneID string) {
-	ctx := context.Background()
+	if phoneID == "" {
+		return
+	}
 	cacheKey := fmt.Sprintf("%s%s", whatsappAccountCachePrefix, phoneID)
-	a.Redis.Del(ctx, cacheKey)
+	a.Redis.Del(context.Background(), cacheKey)
+}
+
+// InvalidateQRSessionCache invalidates the cached QR session account lookup.
+func (a *App) InvalidateQRSessionCache(session string) {
+	if session == "" {
+		return
+	}
+	cacheKey := fmt.Sprintf("%s%s", qrSessionCachePrefix, session)
+	a.Redis.Del(context.Background(), cacheKey)
 }
 
 // getWebhooksCached retrieves active webhooks for an organization from cache or database

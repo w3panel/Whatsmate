@@ -26,7 +26,10 @@ func TestLoad_AppliesDefaultsForMissingFields(t *testing.T) {
 	cfg, err := config.Load(writeConfig(t, ""))
 	require.NoError(t, err)
 
-	assert.Equal(t, "Whatomate", cfg.App.Name)
+	assert.Equal(t, "WhatsMate", cfg.App.Name)
+	assert.Equal(t, "WhatsApp Business Platform", cfg.App.Tagline)
+	assert.Equal(t, "https://whatsmate.io/", cfg.App.WebsiteURL)
+	assert.False(t, cfg.App.HidePoweredBy)
 	assert.Equal(t, "development", cfg.App.Environment)
 	assert.Equal(t, "0.0.0.0", cfg.Server.Host)
 	assert.Equal(t, 8080, cfg.Server.Port)
@@ -120,7 +123,10 @@ port = 8080
 func TestLoad_EmptyConfigPathStillLoadsDefaults(t *testing.T) {
 	cfg, err := config.Load("")
 	require.NoError(t, err)
-	assert.Equal(t, "Whatomate", cfg.App.Name)
+	assert.Equal(t, "WhatsMate", cfg.App.Name)
+	assert.Equal(t, "WhatsApp Business Platform", cfg.App.Tagline)
+	assert.Equal(t, "https://whatsmate.io/", cfg.App.WebsiteURL)
+	assert.False(t, cfg.App.HidePoweredBy)
 	assert.Equal(t, 8080, cfg.Server.Port)
 }
 
@@ -269,4 +275,37 @@ func TestLoad_OutboundAllowCIDRsRejectsInvalid(t *testing.T) {
 outbound_allow_cidrs = ["auth.example.com"]
 `))
 	assert.Error(t, err)
+}
+
+func TestLoad_WhiteLabelConfigAndEnvPrecedence(t *testing.T) {
+	t.Setenv("WHATOMATE_APP__NAME", "LegacyName")
+	t.Setenv("WHATSMATE_APP__NAME", "Acme Chat")
+	t.Setenv("WHATSMATE_APP__TAGLINE", "Customer Messaging")
+	t.Setenv("WHATSMATE_APP__LOGO_URL", "https://acme.example.com/logo.png")
+	t.Setenv("WHATSMATE_APP__FAVICON_URL", "https://acme.example.com/favicon.svg")
+	t.Setenv("WHATSMATE_APP__PRIMARY_COLOR", "#123456")
+	t.Setenv("WHATSMATE_APP__PRIMARY_DARK_COLOR", "#abcdef")
+	t.Setenv("WHATSMATE_APP__WEBSITE_URL", "https://acme.example.com/")
+	t.Setenv("WHATSMATE_APP__HIDE_POWERED_BY", "true")
+
+	cfg, err := config.Load("")
+	require.NoError(t, err)
+
+	assert.Equal(t, "Acme Chat", cfg.App.Name)
+	assert.Equal(t, "Customer Messaging", cfg.App.Tagline)
+	assert.Equal(t, "https://acme.example.com/logo.png", cfg.App.LogoURL)
+	assert.Equal(t, "https://acme.example.com/favicon.svg", cfg.App.FaviconURL)
+	assert.Equal(t, "#123456", cfg.App.PrimaryColor)
+	assert.Equal(t, "#abcdef", cfg.App.PrimaryDarkColor)
+	assert.Equal(t, "https://acme.example.com/", cfg.App.WebsiteURL)
+	assert.True(t, cfg.App.HidePoweredBy)
+	assert.Equal(t, "acme-chat", cfg.App.BrandSlug())
+	assert.Equal(t, "AcmeChat-Webhook/1.0", cfg.App.WebhookUserAgent())
+}
+
+func TestAppConfig_DefaultBrandHelpers(t *testing.T) {
+	var empty config.AppConfig
+	assert.Equal(t, "WhatsMate", empty.BrandName())
+	assert.Equal(t, "whatsmate", empty.BrandSlug())
+	assert.Equal(t, "WhatsMate-Webhook/1.0", empty.WebhookUserAgent())
 }

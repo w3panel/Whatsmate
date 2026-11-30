@@ -4,6 +4,7 @@ import (
 	"embed"
 	"encoding/json"
 	"fmt"
+	"html"
 	"io/fs"
 	"net/http"
 	"path/filepath"
@@ -38,10 +39,87 @@ var distFS embed.FS
 // cachedIndexHTML stores the modified index.html with injected base path
 var cachedIndexHTML []byte
 
-// Branding is injected into index.html as window.__BRANDING__ for the login page.
+// Branding is injected into index.html as window.__BRANDING__ and served via /api/branding.
 type Branding struct {
-	Name    string `json:"name"`
-	LogoURL string `json:"logo_url"`
+	Name             string `json:"name"`
+	Tagline          string `json:"tagline,omitempty"`
+	LogoURL          string `json:"logo_url"`
+	FaviconURL       string `json:"favicon_url,omitempty"`
+	PrimaryColor     string `json:"primary_color,omitempty"`
+	PrimaryDarkColor string `json:"primary_dark_color,omitempty"`
+	WebsiteURL       string `json:"website_url,omitempty"`
+	HidePoweredBy    bool   `json:"hide_powered_by,omitempty"`
+}
+
+func isSafeAssetURL(raw string) bool {
+	u := strings.TrimSpace(raw)
+	if u == "" {
+		return false
+	}
+	lower := strings.ToLower(u)
+	return strings.HasPrefix(lower, "https://") ||
+		strings.HasPrefix(lower, "http://") ||
+		strings.HasPrefix(u, "/")
+}
+
+func replaceTagContent(doc, openTag, closeTag, newInner string) string {
+	start := strings.Index(doc, openTag)
+	if start == -1 {
+		return doc
+	}
+	innerStart := start + len(openTag)
+	end := strings.Index(doc[innerStart:], closeTag)
+	if end == -1 {
+		return doc
+	}
+	return doc[:innerStart] + newInner + doc[innerStart+end:]
+}
+
+func injectHTMLBranding(indexHTML, basePath string, branding Branding) (string, error) {
+	if strings.TrimSpace(branding.Name) == "" {
+		branding.Name = "WhatsMate"
+	}
+
+	// Inject base tag right after <head> so it's processed before any relative URLs
+	// Base tag ensures relative URLs (./assets/...) resolve from basePath, not current page path
+	baseHref := basePath + "/"
+	if basePath == "" {
+		baseHref = "/"
+	}
+	baseTag := fmt.Sprintf(`<head><base href="%s">`, html.EscapeString(baseHref))
+	modifiedHTML := strings.Replace(indexHTML, "<head>", baseTag, 1)
+
+	// Update document <title> and meta description for the configured brand.
+	modifiedHTML = replaceTagContent(modifiedHTML, "<title>", "</title>", html.EscapeString(branding.Name))
+	if tagline := strings.TrimSpace(branding.Tagline); tagline != "" {
+		desc := html.EscapeString(branding.Name + " - " + tagline)
+		if idx := strings.Index(modifiedHTML, `<meta name="description"`); idx != -1 {
+			if end := strings.Index(modifiedHTML[idx:], ">"); end != -1 {
+				modifiedHTML = modifiedHTML[:idx] + fmt.Sprintf(`<meta name="description" content="%s"`, desc) + modifiedHTML[idx+end:]
+			}
+		}
+	}
+	if isSafeAssetURL(branding.FaviconURL) {
+		fav := html.EscapeString(strings.TrimSpace(branding.FaviconURL))
+		if idx := strings.Index(modifiedHTML, `<link rel="icon"`); idx != -1 {
+			if end := strings.Index(modifiedHTML[idx:], ">"); end != -1 {
+				modifiedHTML = modifiedHTML[:idx] + fmt.Sprintf(`<link rel="icon" href="%s"`, fav) + modifiedHTML[idx+end:]
+			}
+		}
+	}
+
+	// Inject base path and branding before </head>. json.Marshal escapes <, > and &,
+	// so config values cannot break out of the script tag.
+	brandingJSON, err := json.Marshal(branding)
+	if err != nil {
+		return "", err
+	}
+	basePathJSON, err := json.Marshal(basePath)
+	if err != nil {
+		return "", err
+	}
+	headScript := fmt.Sprintf(`<script>window.__BASE_PATH__ = %s; window.__BRANDING__ = %s;</script></head>`, basePathJSON, brandingJSON)
+	return strings.Replace(modifiedHTML, "</head>", headScript, 1), nil
 }
 
 // Handler returns a fasthttp handler that serves the embedded frontend files
@@ -63,23 +141,11 @@ func Handler(basePath string, branding Branding) fasthttp.RequestHandler {
 		return notEmbeddedHandler("Frontend not embedded: index.html not found. Run 'make build-prod' to embed frontend.")
 	}
 
-	// Inject base tag right after <head> so it's processed before any relative URLs
-	// Base tag ensures relative URLs (./assets/...) resolve from basePath, not current page path
-	baseHref := basePath + "/"
-	if basePath == "" {
-		baseHref = "/"
-	}
-	baseTag := fmt.Sprintf(`<head><base href="%s">`, baseHref)
-	modifiedHTML := strings.Replace(string(indexContent), "<head>", baseTag, 1)
-
-	// Inject base path and branding before </head>. json.Marshal escapes <, > and &,
-	// so config values cannot break out of the script tag.
-	brandingJSON, err := json.Marshal(branding)
+	injectedHTML, err := injectHTMLBranding(string(indexContent), basePath, branding)
 	if err != nil {
 		return notEmbeddedHandler("Failed to encode branding: " + err.Error())
 	}
-	headScript := fmt.Sprintf(`<script>window.__BASE_PATH__ = "%s"; window.__BRANDING__ = %s;</script></head>`, basePath, brandingJSON)
-	cachedIndexHTML = []byte(strings.Replace(modifiedHTML, "</head>", headScript, 1))
+	cachedIndexHTML = []byte(injectedHTML)
 
 	// Create file server
 	fileServer := http.FileServer(http.FS(distSubFS))

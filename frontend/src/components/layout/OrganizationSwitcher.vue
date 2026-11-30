@@ -8,7 +8,7 @@ import { organizationsService } from '@/services/api'
 import { toast } from '@/lib/toast'
 import { filterOptions } from '@/components/oat/combobox'
 import { Plus, Check } from '@/lib/icons'
-import { DEFAULT_LOGO } from '@/lib/org-logo'
+import { DEFAULT_LOGO, getDefaultLogo } from '@/lib/org-logo'
 
 const { t } = useI18n()
 const organizationsStore = useOrganizationsStore()
@@ -19,10 +19,11 @@ const canCreateOrg = computed(() => authStore.hasPermission('organizations', 'wr
 
 // Build the org list depending on user type
 const orgList = computed(() => {
+  const fallback = getDefaultLogo() || DEFAULT_LOGO
   if (isSuperAdmin.value) {
-    return organizationsStore.organizations.map(org => ({ id: org.id, name: org.name, logo: org.logo || DEFAULT_LOGO }))
+    return organizationsStore.organizations.map(org => ({ id: org.id, name: org.name, logo: org.logo || fallback }))
   }
-  return organizationsStore.myOrganizations.map(org => ({ id: org.organization_id, name: org.name, logo: org.logo || DEFAULT_LOGO }))
+  return organizationsStore.myOrganizations.map(org => ({ id: org.organization_id, name: org.name, logo: org.logo || fallback }))
 })
 
 const currentOrgId = computed(() => {
@@ -64,7 +65,7 @@ const query = ref('')
 const showSearch = computed(() => orgList.value.length > SEARCH_THRESHOLD)
 const currentOrg = computed(() => orgList.value.find(o => o.id === currentOrgId.value))
 const currentOrgName = computed(() => currentOrg.value?.name || authStore.user?.organization_name || '')
-const currentLogo = computed(() => currentOrg.value?.logo || DEFAULT_LOGO)
+const currentLogo = computed(() => currentOrg.value?.logo || getDefaultLogo() || DEFAULT_LOGO)
 const triggerLabel = computed(() => {
   if (currentOrgName.value) return currentOrgName.value
   if (organizationsStore.loading) return t('organizations.loading')

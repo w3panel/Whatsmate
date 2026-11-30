@@ -1,3 +1,5 @@
+import { getBranding } from './branding'
+
 // Organization logos are stored inline (a small data URL in the org settings),
 // so uploads are downscaled in the browser first. SVG is not accepted: it can
 // carry scripts.
@@ -7,8 +9,13 @@ export const LOGO_SIZE = 128
 // Must stay within the server's 64 KB limit (maxOrgLogoBytes).
 export const MAX_LOGO_BYTES = 64 * 1024
 
+export function getDefaultLogo(): string {
+  const branding = getBranding()
+  return branding.favicon_url || branding.logo_url || `${import.meta.env.BASE_URL}favicon.svg`
+}
+
 // Shown when an organization has no logo.
-export const DEFAULT_LOGO = `${import.meta.env.BASE_URL}favicon.svg`
+export const DEFAULT_LOGO = getDefaultLogo()
 
 /** Approximate decoded size of a base64 data URL, in bytes. */
 export function dataUrlBytes(dataUrl: string): number {

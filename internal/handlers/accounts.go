@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/shridarpatil/whatomate/internal/crypto"
 	"github.com/shridarpatil/whatomate/internal/models"
+	"github.com/shridarpatil/whatomate/pkg/waqr"
 	"github.com/shridarpatil/whatomate/pkg/whatsapp"
 	"github.com/valyala/fasthttp"
 	"github.com/zerodha/fastglue"
@@ -32,12 +33,20 @@ type AccountRequest struct {
 	IsDefaultOutgoing      bool   `json:"is_default_outgoing"`
 	AutoReadReceipt        bool   `json:"auto_read_receipt"`
 	BusinessCallingEnabled bool   `json:"business_calling_enabled"`
+	QRProvider             string `json:"qr_provider"`
+	GatewayURL             string `json:"gateway_url"`
+	GatewayAPIKey          string `json:"gateway_api_key"`
 }
 
 // AccountResponse represents the response for an account (without sensitive data)
 type AccountResponse struct {
 	ID                     uuid.UUID  `json:"id"`
 	Name                   string     `json:"name"`
+	ConnectionType         string     `json:"connection_type"`
+	QRProvider             string     `json:"qr_provider,omitempty"`
+	GatewayURL             string     `json:"gateway_url,omitempty"`
+	GatewaySession         string     `json:"gateway_session,omitempty"`
+	HasGatewayAPIKey       bool       `json:"has_gateway_api_key"`
 	AppID                  string     `json:"app_id"`
 	PhoneID                string     `json:"phone_id"`
 	BusinessID             string     `json:"business_id"`
@@ -247,6 +256,20 @@ func (a *App) UpdateAccount(r *fastglue.Request) error {
 	}
 	account.AutoReadReceipt = req.AutoReadReceipt
 	account.BusinessCallingEnabled = req.BusinessCallingEnabled
+	if account.IsQR() {
+		if req.QRProvider != "" {
+			account.QRProvider = waqr.NormalizeProvider(req.QRProvider)
+		}
+		account.GatewayURL = req.GatewayURL
+		if req.GatewayAPIKey != "" {
+			account.GatewayAPIKey = req.GatewayAPIKey
+		}
+	}
+
+	if err := a.encryptAccountSecrets(account); err != nil {
+		a.Log.Error("Failed to encrypt account secrets", "error", err)
+		return r.SendErrorEnvelope(fasthttp.StatusInternalServerError, "Failed to update account", nil, "")
+	}
 
 	// Handle default flags
 	if req.IsDefaultIncoming && !account.IsDefaultIncoming {
@@ -270,6 +293,7 @@ func (a *App) UpdateAccount(r *fastglue.Request) error {
 
 	// Invalidate cache
 	a.InvalidateWhatsAppAccountCache(account.PhoneID)
+	a.InvalidateQRSessionCache(account.GatewaySession)
 
 	a.DB.Preload("CreatedBy").Preload("UpdatedBy").First(account, "id = ?", account.ID)
 
@@ -307,6 +331,14 @@ func (a *App) DeleteAccount(r *fastglue.Request) error {
 	if err != nil {
 		return nil
 	}
+	a.decryptAccountSecrets(account)
+
+	// Best-effort cleanup of active QR gateway session before deleting account
+	if account.IsQR() && account.GatewaySession != "" {
+		if gwCfg, gwErr := a.resolveQRGatewayConfig(account); gwErr == nil {
+			_ = a.qrClient().LogoutSession(context.Background(), gwCfg, account.GatewaySession)
+		}
+	}
 
 	if err := a.DB.Delete(account).Error; err != nil {
 		a.Log.Error("Failed to delete account", "error", err)
@@ -315,6 +347,7 @@ func (a *App) DeleteAccount(r *fastglue.Request) error {
 
 	// Invalidate cache
 	a.InvalidateWhatsAppAccountCache(account.PhoneID)
+	a.InvalidateQRSessionCache(account.GatewaySession)
 
 	a.logAudit(orgID, userID,
 		"account", id, models.AuditActionDeleted, account, nil)
@@ -338,6 +371,10 @@ func (a *App) TestAccountConnection(r *fastglue.Request) error {
 	account, err := a.resolveWhatsAppAccountByID(r, id, orgID)
 	if err != nil {
 		return nil
+	}
+
+	if account.IsQR() {
+		return r.SendEnvelope(a.testQRConnection(account))
 	}
 
 	// Use the comprehensive validation function
@@ -453,9 +490,18 @@ func (a *App) fetchMetaJSON(url, accessToken string) (map[string]any, int, error
 // Helper functions
 
 func accountToResponse(acc models.WhatsAppAccount) AccountResponse {
+	connType := acc.ConnectionType
+	if connType == "" {
+		connType = models.ConnectionTypeCloudAPI
+	}
 	resp := AccountResponse{
 		ID:                     acc.ID,
 		Name:                   acc.Name,
+		ConnectionType:         connType,
+		QRProvider:             acc.QRProvider,
+		GatewayURL:             acc.GatewayURL,
+		GatewaySession:         acc.GatewaySession,
+		HasGatewayAPIKey:       acc.GatewayAPIKey != "",
 		AppID:                  acc.AppID,
 		PhoneID:                acc.PhoneID,
 		BusinessID:             acc.BusinessID,
@@ -468,6 +514,8 @@ func accountToResponse(acc models.WhatsAppAccount) AccountResponse {
 		Status:                 acc.Status,
 		HasAccessToken:         acc.AccessToken != "",
 		HasAppSecret:           acc.AppSecret != "",
+		PhoneNumber:            acc.PhoneNumber,
+		DisplayName:            acc.DisplayName,
 		CreatedByID:            acc.CreatedByID,
 		UpdatedByID:            acc.UpdatedByID,
 		CreatedAt:              acc.CreatedAt.Format("2006-01-02T15:04:05Z"),
@@ -515,6 +563,13 @@ func (a *App) SubscribeApp(r *fastglue.Request) error {
 	account, err := a.resolveWhatsAppAccountByID(r, id, orgID)
 	if err != nil {
 		return nil
+	}
+
+	if account.IsQR() {
+		return r.SendEnvelope(map[string]any{
+			"success": true,
+			"message": "QR accounts receive events via gateway webhooks; no Meta subscription is required.",
+		})
 	}
 
 	// Subscribe the app to webhooks
@@ -888,6 +943,10 @@ func (a *App) RegisterPhoneNumber(r *fastglue.Request) error {
 		return nil
 	}
 
+	if account.IsQR() {
+		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, "Phone registration is not required for QR accounts", nil, "")
+	}
+
 	oldAccount := *account
 
 	// If PIN is not provided, generate a random one
@@ -965,5 +1024,5 @@ func (a *App) defaultAPIVersion() string {
 
 func (a *App) encryptAccountSecrets(account *models.WhatsAppAccount) error {
 	return crypto.EncryptFields(a.Config.App.EncryptionKey,
-		&account.AccessToken, &account.AppSecret, &account.Pin)
+		&account.AccessToken, &account.AppSecret, &account.Pin, &account.GatewayAPIKey)
 }

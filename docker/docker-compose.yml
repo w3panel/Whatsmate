@@ -1,13 +1,16 @@
 services:
-  # Whatomate app
+  # WhatsMate app
   app:
-    image: shridh0r/whatomate:latest
-    container_name: whatomate_app
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    image: ${WHATSMATE_IMAGE:-whatsmate:latest}
+    container_name: whatsmate_app
     restart: unless-stopped
     ports:
-      - "8080:8080"
+      - "${APP_PORT:-8080}:8080"
     networks:
-      - whatomate
+      - whatsmate
     depends_on:
       db:
         condition: service_healthy
@@ -23,18 +26,18 @@ services:
   # PostgreSQL database
   db:
     image: postgres:17-alpine
-    container_name: whatomate_db
+    container_name: whatsmate_db
     restart: unless-stopped
     networks:
-      - whatomate
+      - whatsmate
     ports:
-      - "127.0.0.1:5432:5432"
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     environment:
-      POSTGRES_USER: ${POSTGRES_USER:-whatomate}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-whatomate}
-      POSTGRES_DB: ${POSTGRES_DB:-whatomate}
+      POSTGRES_USER: ${POSTGRES_USER:-whatsmate}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-whatsmate}
+      POSTGRES_DB: ${POSTGRES_DB:-whatsmate}
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-whatomate} -d ${POSTGRES_DB:-whatomate}"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-whatsmate} -d ${POSTGRES_DB:-whatsmate}"]
       interval: 10s
       timeout: 5s
       retries: 6
@@ -44,12 +47,12 @@ services:
   # Redis
   redis:
     image: redis:7-alpine
-    container_name: whatomate_redis
+    container_name: whatsmate_redis
     restart: unless-stopped
     networks:
-      - whatomate
+      - whatsmate
     ports:
-      - "127.0.0.1:6379:6379"
+      - "127.0.0.1:${REDIS_PORT:-6379}:6379"
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 10s
@@ -58,8 +61,23 @@ services:
     volumes:
       - redis-data:/data
 
+  # Optional WhatsApp Web QR Gateway (start with: docker compose --profile qr up -d)
+  waha:
+    image: devlikeapro/waha:latest
+    container_name: whatsmate_waha
+    profiles: ["qr"]
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${WAHA_PORT:-3000}:3000"
+    networks:
+      - whatsmate
+    environment:
+      WHATSAPP_API_KEY: ${WAHA_API_KEY:-whatsmate-waha-local-key}
+      WHATSAPP_DEFAULT_ENGINE: ${WAHA_ENGINE:-GOWS}
+      WHATSAPP_RESTART_ALL_SESSIONS: "True"
+
 networks:
-  whatomate:
+  whatsmate:
 
 volumes:
   postgres-data:

@@ -325,7 +325,7 @@ func (a *App) TestWebhook(r *fastglue.Request) error {
 	// Send a test event synchronously
 	testData := map[string]any{
 		"test":      true,
-		"message":   "This is a test webhook from Whatomate",
+		"message":   "This is a test webhook from " + a.brandName(),
 		"timestamp": time.Now().UTC().Format(time.RFC3339),
 	}
 

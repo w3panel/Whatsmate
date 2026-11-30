@@ -3,7 +3,7 @@ import { ref, computed, onMounted, watch, nextTick } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { useAuthStore } from '@/stores/auth'
-import { api } from '@/services/api'
+import { api, accountsService } from '@/services/api'
 import { toast } from '@/lib/toast'
 import { getErrorMessage } from '@/lib/api-utils'
 import { getQualityBadgeVariant, getQualityRatingLabel, getVerificationBadgeVariant, getVerificationStatusLabel, formatLimitTier } from '@/lib/utils'
@@ -13,6 +13,7 @@ import MetadataPanel from '@/components/shared/MetadataPanel.vue'
 import AuditLogPanel from '@/components/shared/AuditLogPanel.vue'
 import UnsavedChangesDialog from '@/components/shared/UnsavedChangesDialog.vue'
 import BusinessProfileDialog from './BusinessProfileDialog.vue'
+import QRConnectDialog from '@/components/settings/QRConnectDialog.vue'
 import { IconButton } from '@/components/shared'
 import Modal from '@/components/oat/Modal.vue'
 import {
@@ -28,11 +29,19 @@ import {
   TestTube2,
   Check,
   X,
+  QrCode,
+  Power,
+  Unlink,
 } from '@/lib/icons'
 
 interface WhatsAppAccount {
   id: string
   name: string
+  connection_type?: string
+  qr_provider?: string
+  gateway_url?: string
+  gateway_session?: string
+  has_gateway_api_key?: boolean
   app_id: string
   phone_id: string
   business_id: string
@@ -85,6 +94,11 @@ const testResult = ref<TestResult | null>(null)
 const testingConnection = ref(false)
 const subscribing = ref(false)
 const isProfileDialogOpen = ref(false)
+const qrDialogOpen = ref(false)
+const disconnectingQR = ref(false)
+const loggingOutQR = ref(false)
+
+const isQRAccount = computed(() => account.value?.connection_type === 'qr')
 
 const { showLeaveDialog, confirmLeave, cancelLeave } = useUnsavedChangesGuard(hasChanges)
 
@@ -104,6 +118,9 @@ const form = ref({
   is_default_outgoing: false,
   auto_read_receipt: false,
   business_calling_enabled: false,
+  qr_provider: 'waha',
+  gateway_url: '',
+  gateway_api_key: '',
 })
 
 const breadcrumbs = computed(() => [
@@ -149,17 +166,27 @@ function syncForm() {
     is_default_outgoing: account.value.is_default_outgoing,
     auto_read_receipt: account.value.auto_read_receipt,
     business_calling_enabled: account.value.business_calling_enabled ?? false,
+    qr_provider: account.value.qr_provider || 'waha',
+    gateway_url: account.value.gateway_url || '',
+    gateway_api_key: '',
   }
 }
 
 async function save() {
-  if (!form.value.name.trim() || !form.value.phone_id.trim() || !form.value.business_id.trim()) {
-    toast.error(t('accounts.fillRequired', 'Name, Phone ID, and Business ID are required'))
-    return
-  }
-  if (isNew.value && !form.value.access_token.trim()) {
-    toast.error(t('accounts.accessTokenRequired', 'Access token is required'))
-    return
+  if (isQRAccount.value) {
+    if (!form.value.name.trim()) {
+      toast.error(t('accounts.qrNameRequired', 'Account name is required'))
+      return
+    }
+  } else {
+    if (!form.value.name.trim() || !form.value.phone_id.trim() || !form.value.business_id.trim()) {
+      toast.error(t('accounts.fillRequired', 'Name, Phone ID, and Business ID are required'))
+      return
+    }
+    if (isNew.value && !form.value.access_token.trim()) {
+      toast.error(t('accounts.accessTokenRequired', 'Access token is required'))
+      return
+    }
   }
 
   isSaving.value = true
@@ -167,6 +194,7 @@ async function save() {
     const payload: any = { ...form.value }
     if (!isNew.value && !payload.access_token) delete payload.access_token
     if (!isNew.value && !payload.app_secret) delete payload.app_secret
+    if (!payload.gateway_api_key) delete payload.gateway_api_key
 
     if (isNew.value) {
       const response = await api.post('/accounts', payload)
@@ -235,6 +263,34 @@ async function subscribeApp() {
   }
 }
 
+async function disconnectQR() {
+  if (!account.value) return
+  disconnectingQR.value = true
+  try {
+    await accountsService.disconnectQR(account.value.id)
+    await loadAccount()
+    toast.success(t('accounts.qrDisconnectedToast', 'WhatsApp QR session disconnected'))
+  } catch (e) {
+    toast.error(getErrorMessage(e, t('accounts.qrDisconnectFailed', 'Failed to disconnect QR session')))
+  } finally {
+    disconnectingQR.value = false
+  }
+}
+
+async function logoutQR() {
+  if (!account.value) return
+  loggingOutQR.value = true
+  try {
+    await accountsService.logoutQR(account.value.id)
+    await loadAccount()
+    toast.success(t('accounts.qrLoggedOutToast', 'Device unlinked from WhatsApp'))
+  } catch (e) {
+    toast.error(getErrorMessage(e, t('accounts.qrLogoutFailed', 'Failed to unlink device')))
+  } finally {
+    loggingOutQR.value = false
+  }
+}
+
 async function copyToClipboard(text: string) {
   try {
     await navigator.clipboard.writeText(text)
@@ -266,15 +322,41 @@ onMounted(async () => {
   >
     <template #actions>
       <div class="hstack gap-2">
+        <button v-if="!isNew && account && isQRAccount && canWrite" type="button" class="outline small" @click="qrDialogOpen = true">
+          <QrCode :size="16" />
+          {{ account.status === 'active' ? $t('accounts.reconnectQR', 'Show / Reconnect QR') : $t('accounts.scanQR', 'Scan QR') }}
+        </button>
+        <button
+          v-if="!isNew && account && isQRAccount && canWrite && account.status === 'active'"
+          type="button"
+          class="outline small"
+          :aria-busy="disconnectingQR"
+          :disabled="disconnectingQR"
+          @click="disconnectQR"
+        >
+          <Power v-if="!disconnectingQR" :size="16" />
+          {{ $t('accounts.disconnectQR', 'Disconnect') }}
+        </button>
+        <button
+          v-if="!isNew && account && isQRAccount && canWrite"
+          type="button"
+          class="outline small"
+          :aria-busy="loggingOutQR"
+          :disabled="loggingOutQR"
+          @click="logoutQR"
+        >
+          <Unlink v-if="!loggingOutQR" :size="16" />
+          {{ $t('accounts.logoutQR', 'Unlink Device') }}
+        </button>
         <button v-if="!isNew && account" type="button" class="outline small" :aria-busy="testingConnection" :disabled="testingConnection" @click="testConnection">
           <RefreshCw v-if="!testingConnection" :size="16" />
           {{ $t('accounts.test', 'Test') }}
         </button>
-        <button v-if="!isNew && account" type="button" class="outline small" :aria-busy="subscribing" :disabled="subscribing" @click="subscribeApp">
+        <button v-if="!isNew && account && !isQRAccount" type="button" class="outline small" :aria-busy="subscribing" :disabled="subscribing" @click="subscribeApp">
           <Bell v-if="!subscribing" :size="16" />
           {{ $t('accounts.subscribe', 'Subscribe') }}
         </button>
-        <button v-if="!isNew && account" type="button" class="outline small" @click="isProfileDialogOpen = true">
+        <button v-if="!isNew && account && !isQRAccount" type="button" class="outline small" @click="isProfileDialogOpen = true">
           <Store :size="16" />
           {{ $t('accounts.businessProfile', 'Profile') }}
         </button>
@@ -358,6 +440,56 @@ onMounted(async () => {
         <input v-model="form.name" :disabled="!canWrite" />
       </label>
 
+      <template v-if="isQRAccount && account">
+        <hr>
+        <div class="row">
+          <div class="col-4">
+            <small class="text-light">{{ $t('accounts.qrLinkedPhone', 'Linked Phone') }}</small>
+            <p><code>{{ account.phone_number || '—' }}</code></p>
+          </div>
+          <div class="col-4">
+            <small class="text-light">{{ $t('accounts.qrDisplayName', 'WhatsApp Name') }}</small>
+            <p><strong>{{ account.display_name || '—' }}</strong></p>
+          </div>
+          <div class="col-4">
+            <small class="text-light">{{ $t('accounts.qrSessionId', 'Gateway Session') }}</small>
+            <p><code>{{ account.gateway_session || '—' }}</code></p>
+          </div>
+        </div>
+        <hr>
+        <div class="row">
+          <div class="col-6">
+            <label data-field>
+              {{ $t('accounts.qrProvider', 'Gateway Provider') }}
+              <select v-model="form.qr_provider" :disabled="!canWrite">
+                <option value="waha">WAHA (WhatsApp HTTP API)</option>
+                <option value="evolution">Evolution API v2</option>
+                <option value="generic">Generic Baileys Bridge</option>
+              </select>
+            </label>
+          </div>
+          <div class="col-6">
+            <label data-field>
+              {{ $t('accounts.qrGatewayUrl', 'Gateway URL') }}
+              <input v-model="form.gateway_url" :disabled="!canWrite" placeholder="Server default if empty" />
+            </label>
+          </div>
+          <div class="col-6">
+            <label data-field>
+              <span>
+                {{ $t('accounts.qrGatewayApiKey', 'Gateway API Key') }}
+                <small class="text-light">{{ $t('accounts.accessTokenKeepExisting', '(leave empty to keep existing)') }}</small>
+              </span>
+              <input v-model="form.gateway_api_key" type="password" :disabled="!canWrite" />
+              <span v-if="account.has_gateway_api_key" class="badge" data-variant="success">
+                <Check :size="12" /> {{ $t('accounts.configured', 'Configured') }}
+              </span>
+            </label>
+          </div>
+        </div>
+      </template>
+
+      <template v-else>
       <hr>
 
       <div class="row">
@@ -416,6 +548,7 @@ onMounted(async () => {
           </label>
         </div>
       </div>
+      </template>
 
       <hr>
 
@@ -437,7 +570,7 @@ onMounted(async () => {
               <input type="checkbox" role="switch" v-model="form.auto_read_receipt" :disabled="!canWrite" />
             </span>
           </label>
-          <label data-field>
+          <label v-if="!isQRAccount" data-field>
             <span class="hstack justify-between">
               <span>{{ $t('accounts.businessCallingEnabled', 'Business Calling enabled') }}</span>
               <input type="checkbox" role="switch" v-model="form.business_calling_enabled" :disabled="!canWrite" />
@@ -449,7 +582,7 @@ onMounted(async () => {
     </article>
 
     <!-- Webhook Config Card -->
-    <article v-if="!isNew" class="card">
+    <article v-if="!isNew && !isQRAccount" class="card">
       <header>
         <h3>{{ $t('accounts.webhookConfig', 'Webhook Configuration') }}</h3>
       </header>
@@ -493,7 +626,13 @@ onMounted(async () => {
         <header>
           <h3>{{ $t('accounts.setupGuide', 'Setup Guide') }}</h3>
         </header>
-        <ol class="text-light">
+        <ol v-if="isQRAccount" class="text-light">
+          <li>{{ $t('accounts.qrGuide1', 'Ensure your WhatsApp Web gateway (WAHA, Evolution API, or generic bridge) is running and reachable') }}</li>
+          <li>{{ $t('accounts.qrGuide2', 'Click Scan QR to link your phone under WhatsApp > Linked Devices') }}</li>
+          <li>{{ $t('accounts.qrGuide3', 'Incoming messages, media, reactions, and status receipts sync automatically via the gateway webhook') }}</li>
+          <li>{{ $t('accounts.qrGuide4', 'Click Test Connection to verify the active gateway session') }}</li>
+        </ol>
+        <ol v-else class="text-light">
           <li>{{ $t('accounts.setupStep1', 'Go to') }} <a href="https://developers.facebook.com" target="_blank" rel="noopener noreferrer">Meta Developer Console</a> {{ $t('accounts.setupStep1End', 'and create an app') }}</li>
           <li>{{ $t('accounts.setupStep2', 'Add WhatsApp product to your app') }}</li>
           <li>{{ $t('accounts.setupStep3', 'Copy') }} <strong>{{ $t('accounts.setupStep3Bold1', 'Phone Number ID') }}</strong> {{ $t('accounts.setupStep3And', 'and') }} <strong>{{ $t('accounts.setupStep3Bold2', 'Business Account ID') }}</strong></li>
@@ -516,10 +655,18 @@ onMounted(async () => {
 
   <!-- Business Profile -->
   <BusinessProfileDialog
-    v-if="account"
+    v-if="account && !isQRAccount"
     v-model:open="isProfileDialogOpen"
     :account-id="account.id"
     :account-name="account.name"
+  />
+
+  <QRConnectDialog
+    v-if="account && isQRAccount"
+    v-model:open="qrDialogOpen"
+    :account-id="account.id"
+    :account-name="account.name"
+    @connected="loadAccount"
   />
 
   <UnsavedChangesDialog :open="showLeaveDialog" @stay="cancelLeave" @leave="confirmLeave" />

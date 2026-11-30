@@ -5,8 +5,10 @@ import { useI18n } from 'vue-i18n'
 import { useAuthStore } from '@/stores/auth'
 import { toast } from '@/lib/toast'
 import { MessageSquare } from '@/lib/icons'
+import { useBranding } from '@/lib/branding'
 
 const { t } = useI18n()
+const branding = useBranding()
 const router = useRouter()
 const route = useRoute()
 const authStore = useAuthStore()
@@ -65,9 +67,10 @@ const handleRegister = async () => {
     <div class="auth-panel">
         <article class="card">
           <header class="vstack gap-2 items-center align-center mb-6">
-            <MessageSquare :size="32" />
+            <img v-if="branding.logo_url" :src="branding.logo_url" :alt="branding.name" height="48" />
+            <MessageSquare v-else :size="32" />
             <h2>{{ $t('auth.createAccount') }}</h2>
-            <p class="text-light">{{ $t('auth.createAccountDesc') }}</p>
+            <p class="text-light">{{ $t('auth.createAccountDesc', { name: branding.name }) }}</p>
           </header>
 
           <!-- No org ID in URL — show invitation required message -->

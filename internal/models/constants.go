@@ -227,3 +227,9 @@ const (
 	ActionTypeURL        ActionType = "url"
 	ActionTypeJavascript ActionType = "javascript"
 )
+
+// WhatsApp connection types
+const (
+	ConnectionTypeCloudAPI = "cloud_api"
+	ConnectionTypeQR       = "qr"
+)

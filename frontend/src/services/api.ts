@@ -177,7 +177,21 @@ export const apiKeysService = {
 }
 
 export const accountsService = {
-  list: () => api.get('/accounts')
+  list: () => api.get('/accounts'),
+  getQRConfig: () => api.get('/qr-gateway/config'),
+  createQR: (data: {
+    name: string
+    provider?: string
+    gateway_url?: string
+    gateway_api_key?: string
+    is_default_incoming?: boolean
+    is_default_outgoing?: boolean
+    auto_read_receipt?: boolean
+  }) => api.post('/accounts/qr', data),
+  getQR: (id: string) => api.get(`/accounts/${id}/qr`),
+  reconnectQR: (id: string) => api.post(`/accounts/${id}/qr/reconnect`),
+  disconnectQR: (id: string) => api.post(`/accounts/${id}/qr/disconnect`),
+  logoutQR: (id: string) => api.post(`/accounts/${id}/qr/logout`),
 }
 
 export const contactsService = {

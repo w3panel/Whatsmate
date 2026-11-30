@@ -11,10 +11,12 @@ import (
 	"github.com/shridarpatil/whatomate/internal/assignment"
 	"github.com/shridarpatil/whatomate/internal/calling"
 	"github.com/shridarpatil/whatomate/internal/config"
+	"github.com/shridarpatil/whatomate/internal/frontend"
 	"github.com/shridarpatil/whatomate/internal/queue"
 	"github.com/shridarpatil/whatomate/internal/storage"
 	"github.com/shridarpatil/whatomate/internal/tts"
 	"github.com/shridarpatil/whatomate/internal/websocket"
+	"github.com/shridarpatil/whatomate/pkg/waqr"
 	"github.com/shridarpatil/whatomate/pkg/whatsapp"
 	"github.com/valyala/fasthttp"
 	"github.com/zerodha/fastglue"
@@ -29,6 +31,7 @@ type App struct {
 	Redis             *redis.Client
 	Log               logf.Logger
 	WhatsApp          *whatsapp.Client
+	QRClient          *waqr.Client
 	WSHub             *websocket.Hub
 	Queue             queue.Queue
 	CampaignSubCancel context.CancelFunc
@@ -102,11 +105,58 @@ func (a *App) getOrgID(r *fastglue.Request) (uuid.UUID, error) {
 	return defaultOrgID, nil
 }
 
+func (a *App) brandName() string {
+	if a.Config == nil {
+		return config.DefaultAppName
+	}
+	return a.Config.App.BrandName()
+}
+
+func (a *App) brandSlug() string {
+	if a.Config == nil {
+		return config.DefaultAppSlug
+	}
+	return a.Config.App.BrandSlug()
+}
+
+func (a *App) webhookUserAgent() string {
+	if a.Config == nil {
+		return config.DefaultAppName + "-Webhook/1.0"
+	}
+	return a.Config.App.WebhookUserAgent()
+}
+
+// GetBranding returns public white-label branding settings for the frontend.
+func (a *App) GetBranding(r *fastglue.Request) error {
+	var appCfg config.AppConfig
+	if a.Config != nil {
+		appCfg = a.Config.App
+	}
+	tagline := appCfg.Tagline
+	if tagline == "" {
+		tagline = config.DefaultAppTagline
+	}
+	websiteURL := appCfg.WebsiteURL
+	if websiteURL == "" {
+		websiteURL = config.DefaultAppWebsiteURL
+	}
+	return r.SendEnvelope(frontend.Branding{
+		Name:             appCfg.BrandName(),
+		Tagline:          tagline,
+		LogoURL:          appCfg.LogoURL,
+		FaviconURL:       appCfg.FaviconURL,
+		PrimaryColor:     appCfg.PrimaryColor,
+		PrimaryDarkColor: appCfg.PrimaryDarkColor,
+		WebsiteURL:       websiteURL,
+		HidePoweredBy:    appCfg.HidePoweredBy,
+	})
+}
+
 // HealthCheck returns server health status
 func (a *App) HealthCheck(r *fastglue.Request) error {
 	return r.SendEnvelope(map[string]string{
 		"status":  "ok",
-		"service": "whatomate",
+		"service": a.brandSlug(),
 	})
 }
 

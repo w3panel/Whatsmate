@@ -63,6 +63,10 @@ const (
 
 	// Call permission types
 	TypeCallPermissionUpdate = "call_permission_update"
+
+	// QR WhatsApp connection types
+	TypeQRUpdate = "qr_update"
+	TypeQRStatus = "qr_status"
 )
 
 // BroadcastMessage represents a message to be broadcast to clients

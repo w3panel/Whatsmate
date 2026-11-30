@@ -1,0 +1,98 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* ——— Design Tokens (space-separated RGB for Tailwind alpha) ——— */
+:root {
+  --bg: 243 246 242;
+  --ink: 16 35 31;
+  --muted: 91 107 102;
+  --line: 213 222 216;
+  --card: 255 255 255;
+  --accent: 31 92 255;
+  --bar-green: 15 90 71;
+  --wallpaper: 217 228 220;
+  --bubble-out: 191 234 182;
+  --bubble-in: 255 255 255;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: 11 21 18;
+    --ink: 232 241 237;
+    --muted: 126 154 145;
+    --line: 30 56 48;
+    --card: 19 34 29;
+    --accent: 111 149 255;
+    --bar-green: 15 90 71;
+    --wallpaper: 18 32 27;
+    --bubble-out: 30 90 62;
+    --bubble-in: 26 46 39;
+  }
+}
+
+html { scroll-behavior: smooth; }
+
+body {
+  background: rgb(var(--bg));
+  color: rgb(var(--ink));
+  -webkit-font-smoothing: antialiased;
+  overflow-x: hidden;
+}
+
+:focus-visible {
+  outline: 2px solid rgb(var(--accent));
+  outline-offset: 3px;
+  border-radius: 6px;
+}
+
+::-webkit-scrollbar { width: 6px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: rgb(var(--line)); border-radius: 3px; }
+
+/* ——— Animations ——— */
+@keyframes typingBounce {
+  0%, 60%, 100% { transform: translateY(0); }
+  30% { transform: translateY(-5px); }
+}
+.typing-dot { animation: typingBounce 1.4s ease-in-out infinite; }
+.typing-dot:nth-child(2) { animation-delay: 0.2s; }
+.typing-dot:nth-child(3) { animation-delay: 0.4s; }
+
+@keyframes chipIn {
+  from { opacity: 0; transform: translateY(8px) scale(0.95); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes fadeUp {
+  from { opacity: 0; transform: translateY(20px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.animate-fade-up {
+  animation: fadeUp 0.6s ease-out forwards;
+}
+
+/* Chip hidden by default, shown with class */
+.chip-hidden { opacity: 0; transform: translateY(8px) scale(0.95); }
+.chip-visible { animation: chipIn 0.35s ease-out forwards; }
+
+/* Mockup shadow */
+.mockup-shadow {
+  box-shadow: 0 25px 60px -12px rgba(0, 0, 0, 0.1), 0 0 0 1px rgba(0, 0, 0, 0.03);
+}
+@media (prefers-color-scheme: dark) {
+  .mockup-shadow {
+    box-shadow: 0 25px 60px -12px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(255, 255, 255, 0.05);
+  }
+}
+
+/* ——— Reduced motion ——— */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+  html { scroll-behavior: auto; }
+}

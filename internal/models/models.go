@@ -322,8 +322,15 @@ type WhatsAppAccount struct {
 	// button option, and by the send path to refuse voice_call sends.
 	BusinessCallingEnabled bool       `gorm:"default:false" json:"business_calling_enabled"`
 	IsSMB                  bool       `gorm:"default:false" json:"is_smb"`
-	Status                 string     `gorm:"size:20;default:'active'" json:"status"`
+	Status                 string     `gorm:"size:30;default:'active'" json:"status"`
 	Pin                    string     `gorm:"size:255" json:"-"` // 6-digit 2FA PIN (encrypted)
+	ConnectionType         string     `gorm:"size:20;default:'cloud_api'" json:"connection_type"`
+	QRProvider             string     `gorm:"size:30" json:"qr_provider,omitempty"`
+	GatewayURL             string     `gorm:"size:500" json:"gateway_url,omitempty"`
+	GatewaySession         string     `gorm:"size:100;index" json:"gateway_session,omitempty"`
+	GatewayAPIKey          string     `gorm:"type:text" json:"-"` // encrypted
+	PhoneNumber            string     `gorm:"size:50" json:"phone_number,omitempty"`
+	DisplayName            string     `gorm:"size:255" json:"display_name,omitempty"`
 	CreatedByID            *uuid.UUID `gorm:"type:uuid" json:"created_by_id,omitempty"`
 	UpdatedByID            *uuid.UUID `gorm:"type:uuid" json:"updated_by_id,omitempty"`
 
@@ -348,9 +355,15 @@ func (a *WhatsAppAccount) ToWAAccount() *whatsapp.Account {
 	}
 }
 
-// DecryptSecrets decrypts the encrypted access token, app secret, and pin fields.
+// IsQR reports whether this account connects through an external QR gateway
+// rather than the Meta Cloud API.
+func (a *WhatsAppAccount) IsQR() bool {
+	return a.ConnectionType == ConnectionTypeQR
+}
+
+// DecryptSecrets decrypts the encrypted access token, app secret, pin, and gateway API key fields.
 func (a *WhatsAppAccount) DecryptSecrets(encryptionKey string) {
-	crypto.DecryptFields(encryptionKey, &a.AccessToken, &a.AppSecret, &a.Pin)
+	crypto.DecryptFields(encryptionKey, &a.AccessToken, &a.AppSecret, &a.Pin, &a.GatewayAPIKey)
 }
 
 // Contact represents a WhatsApp contact/profile

@@ -627,6 +627,11 @@ func (a *App) processMessageEcho(phoneNumberID string, msg IncomingTextMessage) 
 		return
 	}
 
+	a.processMessageEchoForAccount(account, msg)
+}
+
+func (a *App) processMessageEchoForAccount(account *models.WhatsAppAccount, msg IncomingTextMessage) {
+
 	// Check for duplicate message - Meta sometimes sends the same message multiple times
 	if msg.ID != "" {
 		var existingMsg models.Message

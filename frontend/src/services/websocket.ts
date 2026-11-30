@@ -82,6 +82,10 @@ const WS_TYPE_CONVERSATION_NOTE_CREATED = 'conversation_note_created'
 const WS_TYPE_CONVERSATION_NOTE_UPDATED = 'conversation_note_updated'
 const WS_TYPE_CONVERSATION_NOTE_DELETED = 'conversation_note_deleted'
 
+// QR WhatsApp connection types
+const WS_TYPE_QR_UPDATE = 'qr_update'
+const WS_TYPE_QR_STATUS = 'qr_status'
+
 interface WSMessage {
   type: string
   payload: any
@@ -100,6 +104,7 @@ class WebSocketService {
   private isConnected = false
   private hasConnectedBefore = false
   private campaignStatsCallbacks: ((payload: any) => void)[] = []
+  private qrEventCallbacks: ((type: string, payload: any) => void)[] = []
   private getTokenFn: (() => Promise<string | null>) | null = null
 
   async connect(getToken?: () => Promise<string | null>) {
@@ -275,6 +280,10 @@ class WebSocketService {
           break
         case WS_TYPE_CONVERSATION_NOTE_DELETED:
           useNotesStore().onNoteDeleted(message.payload.id)
+          break
+        case WS_TYPE_QR_UPDATE:
+        case WS_TYPE_QR_STATUS:
+          this.handleQREvent(message.type, message.payload)
           break
         default:
           // Unknown message type, ignore
@@ -546,6 +555,10 @@ class WebSocketService {
     this.campaignStatsCallbacks.forEach(callback => callback(payload))
   }
 
+  private handleQREvent(type: string, payload: any) {
+    this.qrEventCallbacks.forEach(callback => callback(type, payload))
+  }
+
   private async handlePermissionsUpdated() {
     const authStore = useAuthStore()
 
@@ -572,6 +585,16 @@ class WebSocketService {
       const index = this.campaignStatsCallbacks.indexOf(callback)
       if (index > -1) {
         this.campaignStatsCallbacks.splice(index, 1)
+      }
+    }
+  }
+
+  onQREvent(callback: (type: string, payload: any) => void) {
+    this.qrEventCallbacks.push(callback)
+    return () => {
+      const index = this.qrEventCallbacks.indexOf(callback)
+      if (index > -1) {
+        this.qrEventCallbacks.splice(index, 1)
       }
     }
   }

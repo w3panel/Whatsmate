@@ -1,10 +1,12 @@
 <script setup lang="ts">
-import { ref, computed, onMounted, watch } from 'vue'
+import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { PageHeader, DataTable, DeleteConfirmDialog, RowMenu, ErrorState, type Column } from '@/components/shared'
 import { humanize, type StatusTone } from '@/lib/status'
 import Modal from '@/components/oat/Modal.vue'
+import QRConnectDialog from '@/components/settings/QRConnectDialog.vue'
 import { api } from '@/services/api'
+import { wsService } from '@/services/websocket'
 import { useOrganizationsStore } from '@/stores/organizations'
 import { useAuthStore } from '@/stores/auth'
 import { toast } from '@/lib/toast'
@@ -16,7 +18,8 @@ import {
   Phone,
   Facebook,
   Smartphone,
-  Network
+  Network,
+  QrCode
 } from '@/lib/icons'
 
 declare global {
@@ -32,6 +35,11 @@ const authStore = useAuthStore()
 interface WhatsAppAccount {
   id: string
   name: string
+  connection_type?: string
+  qr_provider?: string
+  gateway_session?: string
+  phone_number?: string
+  display_name?: string
   app_id: string
   phone_id: string
   business_id: string
@@ -57,6 +65,18 @@ const isFBSDKLoaded = ref(false)
 const isConnectingFB = ref(false)
 const showOnboardingDialog = ref(false)
 
+// QR Connection Dialog State
+const qrDialogOpen = ref(false)
+const qrAccountId = ref<string | null>(null)
+const qrAccountName = ref('')
+let unsubscribeQREvents: (() => void) | null = null
+
+function openQRDialog(account?: WhatsAppAccount) {
+  qrAccountId.value = account?.id || null
+  qrAccountName.value = account?.name || ''
+  qrDialogOpen.value = true
+}
+
 const hasEmbeddedSignup = computed(() => !!(whatsappConfig.value?.app_id && whatsappConfig.value?.config_id))
 const canWrite = computed(() => authStore.hasPermission('accounts', 'write'))
 const canDelete = computed(() => authStore.hasPermission('accounts', 'delete'))
@@ -76,7 +96,7 @@ const columns = computed<Column<WhatsAppAccount>[]>(() => [
 
 function statusTone(status: string): StatusTone {
   if (status === 'active') return 'success'
-  if (status === 'pending_registration') return 'warning'
+  if (status === 'pending_registration' || status === 'pending_qr') return 'warning'
   return 'neutral'
 }
 
@@ -86,6 +106,21 @@ watch(() => organizationsStore.selectedOrgId, () => {
 })
 onMounted(async () => {
   await Promise.all([fetchAccounts(), fetchWhatsAppConfig()])
+  unsubscribeQREvents = wsService.onQREvent((type, payload) => {
+    if (type !== 'qr_status') return
+    const acc = accounts.value.find(a => a.id === payload?.account_id)
+    if (acc) {
+      if (payload.status) acc.status = payload.status
+      if (payload.phone_number) acc.phone_number = payload.phone_number
+      if (payload.display_name) acc.display_name = payload.display_name
+    }
+  })
+})
+onUnmounted(() => {
+  if (unsubscribeQREvents) {
+    unsubscribeQREvents()
+    unsubscribeQREvents = null
+  }
 })
 
 async function fetchAccounts() {
@@ -270,8 +305,17 @@ async function confirmDelete() {
             <Facebook v-if="!isConnectingFB" :size="16" />
             {{ $t('accounts.connectFacebook') }}
           </button>
+          <button
+            type="button"
+            class="small"
+            :class="{ outline: hasEmbeddedSignup }"
+            @click="openQRDialog()"
+          >
+            <QrCode :size="16" />
+            {{ $t('accounts.connectQR', 'Connect with QR') }}
+          </button>
           <!-- Facebook signup is the main action when configured; otherwise manual add is. -->
-          <RouterLink to="/settings/accounts/new" class="button small" :class="{ outline: hasEmbeddedSignup }">
+          <RouterLink to="/settings/accounts/new" class="button small outline">
             <Plus :size="16" />
             {{ $t('accounts.addAccount') }}
           </RouterLink>
@@ -313,6 +357,10 @@ async function confirmDelete() {
                 <Facebook v-if="!isConnectingFB" :size="16" />
                 {{ $t('accounts.connectFacebook') }}
               </button>
+              <button type="button" :class="{ outline: hasEmbeddedSignup }" @click="openQRDialog()">
+                <QrCode :size="16" />
+                {{ $t('accounts.connectQR', 'Connect with QR') }}
+              </button>
               <RouterLink to="/settings/accounts/new" class="button outline">
                 <Plus :size="16" />
                 {{ $t('accounts.addAccount') }}
@@ -320,13 +368,23 @@ async function confirmDelete() {
             </div>
           </template>
           <template #cell-account="{ item: account }">
-            <RouterLink :to="`/settings/accounts/${account.id}`"><strong class="truncate">{{ account.name }}</strong></RouterLink>
+            <div class="hstack gap-2 items-center">
+              <RouterLink :to="`/settings/accounts/${account.id}`"><strong class="truncate">{{ account.name }}</strong></RouterLink>
+              <span v-if="account.connection_type === 'qr'" class="badge" data-label>
+                <QrCode :size="12" /> QR
+              </span>
+            </div>
             <small class="text-light block">
-              <span v-if="account.app_id">{{ $t('accounts.appId') }} <code>{{ account.app_id }}</code> · </span>{{ $t('accounts.apiVersion') }} {{ account.api_version }}
+              <template v-if="account.connection_type === 'qr'">
+                {{ (account.qr_provider || 'waha').toUpperCase() }}<span v-if="account.display_name"> · {{ account.display_name }}</span>
+              </template>
+              <template v-else>
+                <span v-if="account.app_id">{{ $t('accounts.appId') }} <code>{{ account.app_id }}</code> · </span>{{ $t('accounts.apiVersion') }} {{ account.api_version }}
+              </template>
             </small>
           </template>
           <template #cell-phone_id="{ item: account }">
-            <code>{{ account.phone_id }}</code>
+            <code>{{ account.connection_type === 'qr' ? (account.phone_number || account.gateway_session || account.phone_id) : account.phone_id }}</code>
           </template>
           <template #cell-defaults="{ item: account }">
             <div v-if="account.is_default_incoming || account.is_default_outgoing" class="hstack gap-1 flex-wrap">
@@ -343,6 +401,15 @@ async function confirmDelete() {
           </template>
           <template #cell-actions="{ item: account }">
             <div class="hstack items-center justify-end gap-1 flex-nowrap">
+              <button
+                v-if="canWrite && account.connection_type === 'qr' && account.status !== 'active'"
+                type="button"
+                class="outline small"
+                @click="openQRDialog(account)"
+              >
+                <QrCode :size="14" />
+                {{ $t('accounts.scanQR', 'Scan QR') }}
+              </button>
               <RouterLink :to="`/settings/accounts/${account.id}`" class="button outline small">{{ $t('common.edit') }}</RouterLink>
               <RowMenu v-if="canDelete">
                 <button type="button" role="menuitem" class="ghost" data-variant="danger" @click="openDeleteDialog(account)">
@@ -401,5 +468,12 @@ async function confirmDelete() {
         </div>
       </div>
     </Modal>
+
+    <QRConnectDialog
+      v-model:open="qrDialogOpen"
+      :account-id="qrAccountId"
+      :account-name="qrAccountName"
+      @connected="fetchAccounts"
+    />
   </div>
 </template>

@@ -29,7 +29,7 @@ func generateRefreshTokenWithJTI(t *testing.T, secret string, user *models.User,
 			ID:        jti,
 			ExpiresAt: jwt.NewNumericDate(time.Now().Add(expiry)),
 			IssuedAt:  jwt.NewNumericDate(time.Now()),
-			Issuer:    "whatomate",
+			Issuer:    "whatsmate",
 		},
 	}
 	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)

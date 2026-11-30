@@ -398,7 +398,7 @@ func GenerateTestRefreshToken(t *testing.T, user *models.User, secret string, ex
 		RegisteredClaims: jwt.RegisteredClaims{
 			ExpiresAt: jwt.NewNumericDate(time.Now().Add(expiry)),
 			IssuedAt:  jwt.NewNumericDate(time.Now()),
-			Issuer:    "whatomate",
+			Issuer:    "whatsmate",
 		},
 	}
 

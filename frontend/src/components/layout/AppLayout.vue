@@ -12,8 +12,10 @@ import SettingsNav from './SettingsNav.vue'
 import ActiveCallPanel from '@/components/calling/ActiveCallPanel.vue'
 import { ScrollToTop } from '@/components/shared'
 import { navigationSections, type NavSection } from './navigation'
+import { useBranding } from '@/lib/branding'
 
 const { t } = useI18n()
+const branding = useBranding()
 
 const route = useRoute()
 const router = useRouter()
@@ -124,8 +126,9 @@ const handleLogout = async () => {
         <Menu :size="16" aria-hidden="true" />
       </button>
       <RouterLink to="/" class="hstack gap-2">
-        <MessageSquare :size="16" aria-hidden="true" />
-        <strong>Whatomate</strong>
+        <img v-if="branding.logo_url" :src="branding.logo_url" :alt="branding.name" height="18" />
+        <MessageSquare v-else :size="16" aria-hidden="true" />
+        <strong>{{ branding.name }}</strong>
       </RouterLink>
     </header>
 

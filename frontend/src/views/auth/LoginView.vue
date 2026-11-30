@@ -6,13 +6,10 @@ import { useAuthStore } from '@/stores/auth'
 import { api } from '@/services/api'
 import { toast } from '@/lib/toast'
 import { MessageSquare } from '@/lib/icons'
+import { useBranding } from '@/lib/branding'
 
 const { t } = useI18n()
-
-// Injected into index.html by the server from [app] config; absent in the Vite dev server.
-const branding: { name?: string; logo_url?: string } = (window as any).__BRANDING__ ?? {}
-const appName = branding.name || 'Whatomate'
-const logoUrl = branding.logo_url || ''
+const branding = useBranding()
 
 interface SSOProvider {
   provider: string
@@ -88,9 +85,9 @@ const initiateSSO = (provider: string) => {
     <div class="auth-panel vstack gap-4">
         <article class="card">
           <header class="vstack gap-2 items-center align-center mb-6">
-            <img v-if="logoUrl" :src="logoUrl" :alt="appName" height="48" />
+            <img v-if="branding.logo_url" :src="branding.logo_url" :alt="branding.name" height="48" />
             <MessageSquare v-else :size="32" />
-            <h2>{{ $t('auth.welcomeTitle', { name: appName }) }}</h2>
+            <h2>{{ $t('auth.welcomeTitle', { name: branding.name }) }}</h2>
             <p class="text-light">{{ $t('auth.welcomeSubtitle') }}</p>
           </header>
 
@@ -147,9 +144,9 @@ const initiateSSO = (provider: string) => {
             </p>
           </footer>
         </article>
-        <p class="text-light align-center">
+        <p v-if="!branding.hide_powered_by" class="text-light align-center">
           {{ $t('auth.poweredBy') }}
-          <a href="https://whatomate.io/" target="_blank" rel="noopener noreferrer">Whatomate</a>
+          <a :href="branding.website_url" target="_blank" rel="noopener noreferrer">{{ branding.name }}</a>
         </p>
     </div>
   </main>
