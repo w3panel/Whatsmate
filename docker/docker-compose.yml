@@ -23,9 +23,9 @@ services:
       - ./config.toml:/app/config.toml:ro
     command: ["server", "-migrate", "-config", "/app/config.toml"]
 
-  # PostgreSQL database
+  # PostgreSQL with pgvector
   db:
-    image: postgres:17-alpine
+    image: pgvector/pgvector:pg17
     container_name: whatsmate_db
     restart: unless-stopped
     networks:

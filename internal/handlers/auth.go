@@ -3,15 +3,18 @@ package handlers
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
+	"github.com/shridarpatil/whatomate/internal/database"
 	"github.com/shridarpatil/whatomate/internal/middleware"
 	"github.com/shridarpatil/whatomate/internal/models"
 	"github.com/valyala/fasthttp"
 	"github.com/zerodha/fastglue"
 	"golang.org/x/crypto/bcrypt"
+	"gorm.io/gorm"
 )
 
 // LoginRequest represents login credentials
@@ -20,12 +23,14 @@ type LoginRequest struct {
 	Password string `json:"password" validate:"required,min=12"`
 }
 
-// RegisterRequest represents registration data
+// RegisterRequest represents registration data. Either OrganizationID (invite to
+// an existing workspace) or OrganizationName (creating a fresh workspace) is used.
 type RegisterRequest struct {
-	Email          string    `json:"email" validate:"required,email"`
-	Password       string    `json:"password" validate:"required,min=12"`
-	FullName       string    `json:"full_name" validate:"required"`
-	OrganizationID uuid.UUID `json:"organization_id" validate:"required"`
+	Email            string    `json:"email" validate:"required,email"`
+	Password         string    `json:"password" validate:"required,min=12"`
+	FullName         string    `json:"full_name" validate:"required"`
+	OrganizationID   uuid.UUID `json:"organization_id"`
+	OrganizationName string    `json:"organization_name"`
 }
 
 // CookieAuthResponse represents authentication response when tokens are in cookies.
@@ -116,36 +121,93 @@ func (a *App) Login(r *fastglue.Request) error {
 	})
 }
 
-// Register creates a new user in an existing organization
+// provisionWorkspaceTx creates a new organization with system roles, chatbot defaults,
+// and returns the created organization and its admin role (with permissions preloaded).
+func provisionWorkspaceTx(tx *gorm.DB, orgName string) (models.Organization, models.CustomRole, error) {
+	org := models.Organization{
+		Name:     orgName,
+		Slug:     generateSlug(orgName),
+		Settings: models.JSONB{},
+	}
+	if err := tx.Create(&org).Error; err != nil {
+		return org, models.CustomRole{}, err
+	}
+	if err := database.SeedPermissionsAndRoles(tx); err != nil {
+		return org, models.CustomRole{}, err
+	}
+	if err := database.SeedSystemRolesForOrg(tx, org.ID); err != nil {
+		return org, models.CustomRole{}, err
+	}
+	chatbotSettings := models.ChatbotSettings{
+		OrganizationID:     org.ID,
+		IsEnabled:          false,
+		SessionTimeoutMins: 30,
+	}
+	if err := tx.Create(&chatbotSettings).Error; err != nil {
+		return org, models.CustomRole{}, err
+	}
+	var adminRole models.CustomRole
+	if err := tx.Preload("Permissions").Where("organization_id = ? AND name = ? AND is_system = ?", org.ID, "admin", true).First(&adminRole).Error; err != nil {
+		return org, models.CustomRole{}, err
+	}
+	return org, adminRole, nil
+}
+
+func (a *App) sendAuthSession(r *fastglue.Request, user models.User) error {
+	accessToken, err := a.generateAccessToken(&user)
+	if err != nil {
+		a.Log.Error("Failed to generate access token", "error", err)
+		return r.SendErrorEnvelope(fasthttp.StatusInternalServerError, "Failed to generate token", nil, "")
+	}
+	refreshToken, err := a.generateRefreshToken(&user)
+	if err != nil {
+		a.Log.Error("Failed to generate refresh token", "error", err)
+		return r.SendErrorEnvelope(fasthttp.StatusInternalServerError, "Failed to generate token", nil, "")
+	}
+
+	a.setAuthCookies(r, accessToken, refreshToken)
+
+	return r.SendEnvelope(CookieAuthResponse{
+		ExpiresIn: a.Config.JWT.AccessExpiryMins * 60,
+		User:      user,
+	})
+}
+
+// Register creates a new user in an existing organization (when organization_id is provided)
+// or creates a fresh organization + dashboard with the user as workspace admin (when organization_name is provided).
 func (a *App) Register(r *fastglue.Request) error {
 	var req RegisterRequest
 	if err := a.decodeRequest(r, &req); err != nil {
 		return nil
 	}
 
-	if req.OrganizationID == uuid.Nil {
-		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, "organization_id is required", nil, "")
+	createNewWorkspace := req.OrganizationID == uuid.Nil
+	orgName := strings.TrimSpace(req.OrganizationName)
+	if createNewWorkspace && orgName == "" {
+		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, "organization_id or organization_name is required", nil, "")
 	}
 
-	// Validate the organization exists
-	var org models.Organization
-	if err := a.DB.Where("id = ?", req.OrganizationID).First(&org).Error; err != nil {
-		return r.SendErrorEnvelope(fasthttp.StatusNotFound, "Organization not found", nil, "")
-	}
+	var existingOrg models.Organization
+	var inviteDefaultRole models.CustomRole
+	if !createNewWorkspace {
+		// Validate the organization exists
+		if err := a.DB.Where("id = ?", req.OrganizationID).First(&existingOrg).Error; err != nil {
+			return r.SendErrorEnvelope(fasthttp.StatusNotFound, "Organization not found", nil, "")
+		}
 
-	// Get the org's default role
-	var defaultRole models.CustomRole
-	if err := a.DB.Where("organization_id = ? AND is_default = ?", req.OrganizationID, true).First(&defaultRole).Error; err != nil {
-		if err := a.DB.Where("organization_id = ? AND name = ? AND is_system = ?", req.OrganizationID, "agent", true).First(&defaultRole).Error; err != nil {
-			a.Log.Error("Failed to find default role", "error", err)
-			return r.SendErrorEnvelope(fasthttp.StatusInternalServerError, "Failed to find default role", nil, "")
+		// Get the org's default role
+		if err := a.DB.Preload("Permissions").Where("organization_id = ? AND is_default = ?", req.OrganizationID, true).First(&inviteDefaultRole).Error; err != nil {
+			if err := a.DB.Preload("Permissions").Where("organization_id = ? AND name = ? AND is_system = ?", req.OrganizationID, "agent", true).First(&inviteDefaultRole).Error; err != nil {
+				a.Log.Error("Failed to find default role", "error", err)
+				return r.SendErrorEnvelope(fasthttp.StatusInternalServerError, "Failed to find default role", nil, "")
+			}
 		}
 	}
 
 	// Check if email already exists
 	var existingUser models.User
 	if err := a.DB.Where("email = ?", req.Email).First(&existingUser).Error; err == nil {
-		// User exists — verify password and add to this org
+		// User exists — verify password
 		if err := bcrypt.CompareHashAndPassword([]byte(existingUser.PasswordHash), []byte(req.Password)); err != nil {
 			return r.SendErrorEnvelope(fasthttp.StatusConflict, "An account with this email already exists. Please sign in and ask your organization admin to add you.", nil, "")
 		}
@@ -153,6 +215,45 @@ func (a *App) Register(r *fastglue.Request) error {
 		// Check if user account is disabled
 		if !existingUser.IsActive {
 			return r.SendErrorEnvelope(fasthttp.StatusUnauthorized, "Account is disabled", nil, "")
+		}
+
+		if createNewWorkspace {
+			tx := a.DB.Begin()
+			if tx.Error != nil {
+				return r.SendErrorEnvelope(fasthttp.StatusInternalServerError, "Failed to create workspace", nil, "")
+			}
+			org, adminRole, err := provisionWorkspaceTx(tx, orgName)
+			if err != nil {
+				tx.Rollback()
+				a.Log.Error("Failed to provision workspace for existing user", "error", err)
+				return r.SendErrorEnvelope(fasthttp.StatusInternalServerError, "Failed to create workspace", nil, "")
+			}
+			userOrg := models.UserOrganization{
+				UserID:         existingUser.ID,
+				OrganizationID: org.ID,
+				RoleID:         &adminRole.ID,
+				IsDefault:      false,
+			}
+			if err := tx.Create(&userOrg).Error; err != nil {
+				tx.Rollback()
+				a.Log.Error("Failed to add existing user to new workspace", "error", err)
+				return r.SendErrorEnvelope(fasthttp.StatusInternalServerError, "Failed to create workspace", nil, "")
+			}
+			if err := database.SeedDefaultWidgetsForOrg(tx, org.ID, existingUser.ID); err != nil {
+				tx.Rollback()
+				a.Log.Error("Failed to seed default widgets", "error", err)
+				return r.SendErrorEnvelope(fasthttp.StatusInternalServerError, "Failed to create workspace", nil, "")
+			}
+			if err := tx.Commit().Error; err != nil {
+				return r.SendErrorEnvelope(fasthttp.StatusInternalServerError, "Failed to create workspace", nil, "")
+			}
+
+			a.Log.Info("Existing user created new workspace", "user_id", existingUser.ID, "org_id", org.ID)
+			existingUser.OrganizationID = org.ID
+			existingUser.Organization = &org
+			existingUser.Role = &adminRole
+			existingUser.RoleID = &adminRole.ID
+			return a.sendAuthSession(r, existingUser)
 		}
 
 		// Check if already a member of this org
@@ -168,7 +269,7 @@ func (a *App) Register(r *fastglue.Request) error {
 		userOrg := models.UserOrganization{
 			UserID:         existingUser.ID,
 			OrganizationID: req.OrganizationID,
-			RoleID:         &defaultRole.ID,
+			RoleID:         &inviteDefaultRole.ID,
 			IsDefault:      false,
 		}
 		if err := a.DB.Create(&userOrg).Error; err != nil {
@@ -180,26 +281,9 @@ func (a *App) Register(r *fastglue.Request) error {
 
 		// Set org context to the new org for token generation
 		existingUser.OrganizationID = req.OrganizationID
-		existingUser.Role = &defaultRole
-		existingUser.RoleID = &defaultRole.ID
-
-		accessToken, err := a.generateAccessToken(&existingUser)
-		if err != nil {
-			a.Log.Error("Failed to generate access token", "error", err)
-			return r.SendErrorEnvelope(fasthttp.StatusInternalServerError, "Failed to generate token", nil, "")
-		}
-		refreshToken, err := a.generateRefreshToken(&existingUser)
-		if err != nil {
-			a.Log.Error("Failed to generate refresh token", "error", err)
-			return r.SendErrorEnvelope(fasthttp.StatusInternalServerError, "Failed to generate token", nil, "")
-		}
-
-		a.setAuthCookies(r, accessToken, refreshToken)
-
-		return r.SendEnvelope(CookieAuthResponse{
-			ExpiresIn: a.Config.JWT.AccessExpiryMins * 60,
-			User:      existingUser,
-		})
+		existingUser.Role = &inviteDefaultRole
+		existingUser.RoleID = &inviteDefaultRole.ID
+		return a.sendAuthSession(r, existingUser)
 	}
 
 	// New user — run dummy bcrypt to prevent timing-based account enumeration
@@ -218,25 +302,41 @@ func (a *App) Register(r *fastglue.Request) error {
 		return r.SendErrorEnvelope(fasthttp.StatusInternalServerError, "Failed to create account", nil, "")
 	}
 
+	targetOrgID := req.OrganizationID
+	assignedRole := inviteDefaultRole
+	var newOrg models.Organization
+
+	if createNewWorkspace {
+		var err error
+		newOrg, assignedRole, err = provisionWorkspaceTx(tx, orgName)
+		if err != nil {
+			tx.Rollback()
+			a.Log.Error("Failed to provision workspace on signup", "error", err)
+			return r.SendErrorEnvelope(fasthttp.StatusInternalServerError, "Failed to create workspace", nil, "")
+		}
+		targetOrgID = newOrg.ID
+	}
+
 	user := models.User{
-		OrganizationID: req.OrganizationID,
+		OrganizationID: targetOrgID,
 		Email:          req.Email,
 		PasswordHash:   string(hashedPassword),
 		FullName:       req.FullName,
-		RoleID:         &defaultRole.ID,
+		RoleID:         &assignedRole.ID,
 		IsActive:       true,
+		IsSuperAdmin:   false,
 	}
 
 	if err := tx.Create(&user).Error; err != nil {
 		tx.Rollback()
-		a.Log.Error("Failed to create user", "error", err, "email", req.Email, "org_id", req.OrganizationID)
+		a.Log.Error("Failed to create user", "error", err, "email", req.Email, "org_id", targetOrgID)
 		return r.SendErrorEnvelope(fasthttp.StatusInternalServerError, "Failed to create account", nil, "")
 	}
 
 	userOrg := models.UserOrganization{
 		UserID:         user.ID,
-		OrganizationID: req.OrganizationID,
-		RoleID:         &defaultRole.ID,
+		OrganizationID: targetOrgID,
+		RoleID:         &assignedRole.ID,
 		IsDefault:      true,
 	}
 	if err := tx.Create(&userOrg).Error; err != nil {
@@ -245,32 +345,27 @@ func (a *App) Register(r *fastglue.Request) error {
 		return r.SendErrorEnvelope(fasthttp.StatusInternalServerError, "Failed to create account", nil, "")
 	}
 
+	if createNewWorkspace {
+		if err := database.SeedDefaultWidgetsForOrg(tx, targetOrgID, user.ID); err != nil {
+			tx.Rollback()
+			a.Log.Error("Failed to seed default widgets", "error", err, "org_id", targetOrgID)
+			return r.SendErrorEnvelope(fasthttp.StatusInternalServerError, "Failed to create workspace", nil, "")
+		}
+	}
+
 	if err := tx.Commit().Error; err != nil {
 		a.Log.Error("Failed to commit transaction", "error", err)
 		return r.SendErrorEnvelope(fasthttp.StatusInternalServerError, "Failed to create account", nil, "")
 	}
 
-	a.Log.Info("Registration completed", "user_id", user.ID, "org_id", req.OrganizationID)
+	a.Log.Info("Registration completed", "user_id", user.ID, "org_id", targetOrgID, "new_workspace", createNewWorkspace)
 
-	user.Role = &defaultRole
-
-	accessToken, err := a.generateAccessToken(&user)
-	if err != nil {
-		a.Log.Error("Failed to generate access token", "error", err)
-		return r.SendErrorEnvelope(fasthttp.StatusInternalServerError, "Failed to generate token", nil, "")
+	if createNewWorkspace {
+		user.Organization = &newOrg
 	}
-	refreshToken, err := a.generateRefreshToken(&user)
-	if err != nil {
-		a.Log.Error("Failed to generate refresh token", "error", err)
-		return r.SendErrorEnvelope(fasthttp.StatusInternalServerError, "Failed to generate token", nil, "")
-	}
+	user.Role = &assignedRole
 
-	a.setAuthCookies(r, accessToken, refreshToken)
-
-	return r.SendEnvelope(CookieAuthResponse{
-		ExpiresIn: a.Config.JWT.AccessExpiryMins * 60,
-		User:      user,
-	})
+	return a.sendAuthSession(r, user)
 }
 
 // RefreshToken refreshes access token using refresh token with rotation.

@@ -1255,4 +1255,122 @@ export const ivrFlowsService = {
   getAudioUrl: (filename: string) => `${api.baseURL}/ivr-flows/audio/${encodeURIComponent(filename)}`
 }
 
+export interface ConnectorField {
+  key: string
+  label: string
+  type: 'text' | 'password' | 'url'
+  required: boolean
+  placeholder: string
+  secret?: boolean
+}
+
+export interface ConnectorDefinition {
+  key: string
+  name: string
+  category: 'ecommerce' | 'erp' | 'crm' | 'developer' | 'payments' | 'shipping'
+  description: string
+  auth_type: string
+  status: 'available' | 'planned'
+  default_api_version?: string
+  default_base_url?: string
+  capabilities: string[]
+  recommended_modules: string[]
+  fields: ConnectorField[]
+}
+
+export interface IntegrationConnection {
+  id: string
+  organization_id: string
+  connector_key: string
+  display_name: string
+  status: 'pending' | 'active' | 'paused' | 'error' | 'disconnected'
+  auth_type: string
+  base_url: string
+  api_version: string
+  external_account_id: string
+  has_credentials: boolean
+  capabilities: string[]
+  module_access: Record<string, string[]>
+  field_mappings: Record<string, any>
+  last_sync_at?: string
+  last_sync_status?: string
+  last_error?: string
+  created_at: string
+  updated_at: string
+}
+
+export interface IntegrationSyncJob {
+  id: string
+  connection_id: string
+  resource: string
+  status: 'running' | 'completed' | 'failed'
+  items_synced: number
+  error_message?: string
+  started_at: string
+  completed_at?: string
+}
+
+export interface IntegrationProduct {
+  id: string
+  connection_id: string
+  connector_key: string
+  external_id: string
+  sku: string
+  title: string
+  category: string
+  price: string
+  currency: string
+  inventory_qty: number
+  status: string
+  synced_at: string
+}
+
+export interface IntegrationOrder {
+  id: string
+  connection_id: string
+  connector_key: string
+  external_id: string
+  order_number: string
+  customer_name: string
+  items_summary: string
+  total_price: string
+  currency: string
+  fulfillment_status: string
+  financial_status: string
+  tracking_number?: string
+  synced_at: string
+}
+
+export const integrationsService = {
+  listConnectors: () =>
+    api.get<{ data: { connectors: ConnectorDefinition[] } }>('/integrations/connectors'),
+  listConnections: () =>
+    api.get<{ data: { connections: IntegrationConnection[] } }>('/integrations/connections'),
+  createConnection: (data: {
+    connector_key: string
+    display_name?: string
+    base_url: string
+    api_version?: string
+    credentials: Record<string, string>
+    capabilities?: string[]
+    module_access?: Record<string, string[]>
+  }) => api.post<{ data: { connection: IntegrationConnection } }>('/integrations/connections', data),
+  updateConnection: (id: string, data: Record<string, any>) =>
+    api.put<{ data: { connection: IntegrationConnection } }>(`/integrations/connections/${id}`, data),
+  deleteConnection: (id: string) =>
+    api.delete(`/integrations/connections/${id}`),
+  testConnection: (id: string) =>
+    api.post<{ data: { result: { connected: boolean; message: string }; connection: IntegrationConnection } }>(`/integrations/connections/${id}/test`),
+  syncConnection: (id: string) =>
+    api.post<{ data: { job: IntegrationSyncJob; connection: IntegrationConnection; products_synced: number; orders_synced: number } }>(`/integrations/connections/${id}/sync`),
+  listSyncJobs: (id: string) =>
+    api.get<{ data: { sync_jobs: IntegrationSyncJob[] } }>(`/integrations/connections/${id}/sync-jobs`),
+  listNormalizedProducts: (search?: string) =>
+    api.get<{ data: { products: IntegrationProduct[] } }>('/integrations/normalized/products', { params: search ? { search } : undefined }),
+  listNormalizedOrders: () =>
+    api.get<{ data: { orders: IntegrationOrder[] } }>('/integrations/normalized/orders'),
+}
+
+export * from './knowledge'
+
 export default api

@@ -147,6 +147,30 @@ const router = createRouter({
           meta: { permission: 'transfers' }
         },
         {
+          path: 'sales-agent',
+          name: 'sales-agent',
+          component: () => import('@/views/sales-agent/SalesAgentView.vue'),
+          meta: { permission: 'chatbot.ai' }
+        },
+        {
+          path: 'integrations',
+          name: 'integrations',
+          component: () => import('@/views/integrations/IntegrationsView.vue'),
+          meta: { permission: 'chatbot.ai' }
+        },
+        {
+          path: 'knowledge-bases',
+          name: 'knowledge-bases',
+          component: () => import('@/views/knowledge/KnowledgeBasesView.vue'),
+          meta: { permission: 'knowledge_bases' }
+        },
+        {
+          path: 'knowledge-bases/:id',
+          name: 'knowledge-base-detail',
+          component: () => import('@/views/knowledge/KnowledgeBaseDetailView.vue'),
+          meta: { permission: 'knowledge_bases' }
+        },
+        {
           path: 'analytics/agents',
           name: 'agent-analytics',
           component: () => import('@/views/analytics/AgentAnalyticsView.vue'),
@@ -353,6 +377,9 @@ const navigationOrder = [
     { path: '/chatbot/ai', permission: 'chatbot.ai' }
   ]},
   { path: '/chatbot/transfers', permission: 'transfers' },
+  { path: '/sales-agent', permission: 'chatbot.ai' },
+  { path: '/integrations', permission: 'chatbot.ai' },
+  { path: '/knowledge-bases', permission: 'knowledge_bases' },
   { path: '/analytics/agents', permission: 'analytics.agents' },
   { path: '/analytics/meta-insights', permission: 'analytics' },
   { path: '/templates', permission: 'templates' },

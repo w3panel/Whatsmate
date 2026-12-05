@@ -249,3 +249,49 @@ func TestCreateDefaultAdmin_UsesExistingOrg(t *testing.T) {
 	db.Model(&models.Organization{}).Count(&orgCount)
 	assert.Equal(t, int64(1), orgCount, "should reuse existing organization")
 }
+
+func TestSyncKnowledgeBasePermissionsToSystemRoles(t *testing.T) {
+	db := testutil.SetupTestDB(t)
+	cleanAll(t, db)
+
+	require.NoError(t, database.SeedPermissionsAndRoles(db))
+
+	org := models.Organization{
+		BaseModel: models.BaseModel{ID: uuid.New()},
+		Name:      "Sync KB Perms Org",
+		Settings:  models.JSONB{},
+	}
+	require.NoError(t, db.Create(&org).Error)
+	require.NoError(t, database.SeedSystemRolesForOrg(db, org.ID))
+
+	// Remove knowledge_bases permissions from admin/manager to simulate an older org
+	require.NoError(t, db.Exec(`
+		DELETE FROM role_permissions
+		WHERE permission_id IN (SELECT id FROM permissions WHERE resource = 'knowledge_bases')
+	`).Error)
+
+	require.NoError(t, database.SyncKnowledgeBasePermissionsToSystemRoles(db))
+	require.NoError(t, database.SyncKnowledgeBasePermissionsToSystemRoles(db))
+
+	for _, roleName := range []string{"admin", "manager"} {
+		var count int64
+		db.Raw(`
+			SELECT count(*)
+			FROM role_permissions rp
+			JOIN custom_roles cr ON cr.id = rp.custom_role_id
+			JOIN permissions p ON p.id = rp.permission_id
+			WHERE cr.organization_id = ? AND cr.name = ? AND cr.is_system = true AND p.resource = 'knowledge_bases'
+		`, org.ID, roleName).Scan(&count)
+		assert.Equal(t, int64(3), count, "%s should have all 3 knowledge_bases permissions", roleName)
+	}
+
+	var agentCount int64
+	db.Raw(`
+		SELECT count(*)
+		FROM role_permissions rp
+		JOIN custom_roles cr ON cr.id = rp.custom_role_id
+		JOIN permissions p ON p.id = rp.permission_id
+		WHERE cr.organization_id = ? AND cr.name = 'agent' AND cr.is_system = true AND p.resource = 'knowledge_bases'
+	`, org.ID).Scan(&agentCount)
+	assert.Equal(t, int64(0), agentCount, "agent role should not receive knowledge_bases permissions")
+}

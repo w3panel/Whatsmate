@@ -21,7 +21,10 @@ import {
   Tags,
   PhoneCall,
   PhoneForwarded,
-  ScrollText
+  ScrollText,
+  Store,
+  Network,
+  Layers
 } from '@/lib/icons'
 import type { Component } from 'vue'
 
@@ -87,6 +90,18 @@ export const navigationSections: NavSection[] = [
         ]
       },
       {
+        name: 'nav.salesAgent',
+        path: '/sales-agent',
+        icon: Store,
+        permission: 'chatbot.ai'
+      },
+      {
+        name: 'nav.integrations',
+        path: '/integrations',
+        icon: Network,
+        permission: 'chatbot.ai'
+      },
+      {
         name: 'nav.campaigns',
         path: '/campaigns',
         icon: Megaphone,
@@ -104,6 +119,24 @@ export const navigationSections: NavSection[] = [
         icon: Workflow,
         permission: 'flows.whatsapp'
       },
+    ]
+  },
+  {
+    label: 'nav.sectionKnowledge',
+    permissions: ['knowledge_bases', 'chatbot.ai'],
+    items: [
+      {
+        name: 'nav.knowledgeBases',
+        path: '/knowledge-bases',
+        icon: Layers,
+        permission: 'knowledge_bases'
+      },
+      {
+        name: 'nav.aiContexts',
+        path: '/chatbot/ai',
+        icon: Sparkles,
+        permission: 'chatbot.ai'
+      }
     ]
   },
   {

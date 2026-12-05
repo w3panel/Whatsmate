@@ -115,6 +115,20 @@ func GetMigrationModels() []MigrationModel {
 		{"CallTransfer", &models.CallTransfer{}},
 		{"CallPermission", &models.CallPermission{}},
 		{"AuditLog", &models.AuditLog{}},
+
+		// Integration Hub
+		{"IntegrationConnection", &models.IntegrationConnection{}},
+		{"IntegrationSyncJob", &models.IntegrationSyncJob{}},
+		{"IntegrationProduct", &models.IntegrationProduct{}},
+		{"IntegrationOrder", &models.IntegrationOrder{}},
+
+		// Knowledge Base
+		{"KnowledgeBase", &models.KnowledgeBase{}},
+		{"KnowledgeSource", &models.KnowledgeSource{}},
+		{"KnowledgeDocument", &models.KnowledgeDocument{}},
+		{"KnowledgeChunk", &models.KnowledgeChunk{}},
+		{"KnowledgeBaseGrant", &models.KnowledgeBaseGrant{}},
+		{"KnowledgeIngestionJob", &models.KnowledgeIngestionJob{}},
 	}
 }
 
@@ -126,7 +140,7 @@ func AutoMigrate(db *gorm.DB) error {
 			return err
 		}
 	}
-	return nil
+	return CreateIndexes(db)
 }
 
 // RunMigrationWithProgress runs migrations with a progress bar display
@@ -287,6 +301,40 @@ func getIndexes() []string {
 		// IVR flows
 		`CREATE INDEX IF NOT EXISTS idx_ivr_flows_org_active ON ivr_flows(organization_id, whatsapp_account, is_active)`,
 		`CREATE UNIQUE INDEX IF NOT EXISTS idx_ivr_flows_org_call_start ON ivr_flows(organization_id, whatsapp_account) WHERE is_call_start = true AND is_active = true AND deleted_at IS NULL`,
+		// Knowledge Base & pgvector
+		`CREATE EXTENSION IF NOT EXISTS vector`,
+		`ALTER TABLE knowledge_chunks ADD COLUMN IF NOT EXISTS search_vector tsvector GENERATED ALWAYS AS (to_tsvector('english', coalesce(content, ''))) STORED`,
+		`ALTER TABLE knowledge_chunks ADD COLUMN IF NOT EXISTS embedding vector`,
+		`CREATE INDEX IF NOT EXISTS idx_knowledge_bases_org_status ON knowledge_bases(organization_id, status) WHERE deleted_at IS NULL`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS idx_knowledge_bases_org_name ON knowledge_bases(organization_id, lower(name)) WHERE deleted_at IS NULL`,
+		`CREATE INDEX IF NOT EXISTS idx_knowledge_sources_kb_status ON knowledge_sources(organization_id, knowledge_base_id, status) WHERE deleted_at IS NULL`,
+		`CREATE INDEX IF NOT EXISTS idx_knowledge_documents_source_active ON knowledge_documents(organization_id, source_id, is_active, version) WHERE deleted_at IS NULL`,
+		`CREATE INDEX IF NOT EXISTS idx_knowledge_chunks_kb_doc_ver ON knowledge_chunks(organization_id, knowledge_base_id, document_id, version) WHERE deleted_at IS NULL`,
+		`CREATE INDEX IF NOT EXISTS idx_knowledge_chunks_search_vector ON knowledge_chunks USING GIN (search_vector)`,
+		`CREATE INDEX IF NOT EXISTS idx_knowledge_chunks_embedding_1536 ON knowledge_chunks USING hnsw ((embedding::vector(1536)) vector_cosine_ops) WHERE embedding IS NOT NULL AND embedding_dim = 1536 AND deleted_at IS NULL`,
+		`CREATE INDEX IF NOT EXISTS idx_knowledge_chunks_embedding_768 ON knowledge_chunks USING hnsw ((embedding::vector(768)) vector_cosine_ops) WHERE embedding IS NOT NULL AND embedding_dim = 768 AND deleted_at IS NULL`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS idx_knowledge_base_grants_unique ON knowledge_base_grants(organization_id, knowledge_base_id, module_key, agent_id, whats_app_account) WHERE deleted_at IS NULL`,
+		`CREATE INDEX IF NOT EXISTS idx_knowledge_ingestion_jobs_status ON knowledge_ingestion_jobs(organization_id, source_id, status, created_at DESC) WHERE deleted_at IS NULL`,
+	}
+}
+
+// GetKnowledgeIndexes returns the extension, vector/tsvector column DDL, and
+// Knowledge Base index statements so test helpers can share the exact schema setup.
+func GetKnowledgeIndexes() []string {
+	return []string{
+		`CREATE EXTENSION IF NOT EXISTS vector`,
+		`ALTER TABLE knowledge_chunks ADD COLUMN IF NOT EXISTS search_vector tsvector GENERATED ALWAYS AS (to_tsvector('english', coalesce(content, ''))) STORED`,
+		`ALTER TABLE knowledge_chunks ADD COLUMN IF NOT EXISTS embedding vector`,
+		`CREATE INDEX IF NOT EXISTS idx_knowledge_bases_org_status ON knowledge_bases(organization_id, status) WHERE deleted_at IS NULL`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS idx_knowledge_bases_org_name ON knowledge_bases(organization_id, lower(name)) WHERE deleted_at IS NULL`,
+		`CREATE INDEX IF NOT EXISTS idx_knowledge_sources_kb_status ON knowledge_sources(organization_id, knowledge_base_id, status) WHERE deleted_at IS NULL`,
+		`CREATE INDEX IF NOT EXISTS idx_knowledge_documents_source_active ON knowledge_documents(organization_id, source_id, is_active, version) WHERE deleted_at IS NULL`,
+		`CREATE INDEX IF NOT EXISTS idx_knowledge_chunks_kb_doc_ver ON knowledge_chunks(organization_id, knowledge_base_id, document_id, version) WHERE deleted_at IS NULL`,
+		`CREATE INDEX IF NOT EXISTS idx_knowledge_chunks_search_vector ON knowledge_chunks USING GIN (search_vector)`,
+		`CREATE INDEX IF NOT EXISTS idx_knowledge_chunks_embedding_1536 ON knowledge_chunks USING hnsw ((embedding::vector(1536)) vector_cosine_ops) WHERE embedding IS NOT NULL AND embedding_dim = 1536 AND deleted_at IS NULL`,
+		`CREATE INDEX IF NOT EXISTS idx_knowledge_chunks_embedding_768 ON knowledge_chunks USING hnsw ((embedding::vector(768)) vector_cosine_ops) WHERE embedding IS NOT NULL AND embedding_dim = 768 AND deleted_at IS NULL`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS idx_knowledge_base_grants_unique ON knowledge_base_grants(organization_id, knowledge_base_id, module_key, agent_id, whats_app_account) WHERE deleted_at IS NULL`,
+		`CREATE INDEX IF NOT EXISTS idx_knowledge_ingestion_jobs_status ON knowledge_ingestion_jobs(organization_id, source_id, status, created_at DESC) WHERE deleted_at IS NULL`,
 	}
 }
 
@@ -444,6 +492,11 @@ func SeedSystemRolesForAllOrgs(db *gorm.DB) error {
 		return fmt.Errorf("failed to fix role permissions: %w", err)
 	}
 
+	// Ensure newly added Knowledge Base permissions are granted to existing system admin/manager roles
+	if err := SyncKnowledgeBasePermissionsToSystemRoles(db); err != nil {
+		return fmt.Errorf("failed to sync knowledge base permissions: %w", err)
+	}
+
 	// Migrate existing users from old role column to new role_id
 	if err := MigrateExistingUserRoles(db); err != nil {
 		return fmt.Errorf("failed to migrate user roles: %w", err)
@@ -515,6 +568,24 @@ func FixSystemRolePermissions(db *gorm.DB) error {
 	}
 
 	return nil
+}
+
+// SyncKnowledgeBasePermissionsToSystemRoles grants knowledge_bases:* permissions to
+// existing system admin and manager roles that were seeded before Knowledge Base
+// permissions existed, without overwriting other customized role permissions.
+func SyncKnowledgeBasePermissionsToSystemRoles(db *gorm.DB) error {
+	return db.Exec(`
+		INSERT INTO role_permissions (custom_role_id, permission_id)
+		SELECT cr.id, p.id
+		FROM custom_roles cr
+		CROSS JOIN permissions p
+		WHERE cr.is_system = true
+		  AND cr.deleted_at IS NULL
+		  AND cr.name IN ('admin', 'manager')
+		  AND p.resource = 'knowledge_bases'
+		  AND p.deleted_at IS NULL
+		ON CONFLICT DO NOTHING
+	`).Error
 }
 
 // MigrateExistingUserRoles migrates users from the old role column to the new role_id

@@ -68,6 +68,7 @@ const (
 	ResourceCampaigns               = "campaigns"
 	ResourceChatbotKeywords         = "chatbot.keywords"
 	ResourceChatbotAI               = "chatbot.ai"
+	ResourceKnowledgeBases          = "knowledge_bases"
 	ResourceChat                    = "chat"
 	ResourceChatAssign              = "chat.assign"
 	ResourceContacts                = "contacts"
@@ -162,6 +163,11 @@ func DefaultPermissions() []Permission {
 		{Resource: ResourceChatbotAI, Action: ActionRead, Description: "View AI contexts"},
 		{Resource: ResourceChatbotAI, Action: ActionWrite, Description: "Create and edit AI contexts"},
 		{Resource: ResourceChatbotAI, Action: ActionDelete, Description: "Delete AI contexts"},
+
+		// Knowledge Bases
+		{Resource: ResourceKnowledgeBases, Action: ActionRead, Description: "View knowledge bases and sources"},
+		{Resource: ResourceKnowledgeBases, Action: ActionWrite, Description: "Create and edit knowledge bases and sources"},
+		{Resource: ResourceKnowledgeBases, Action: ActionDelete, Description: "Delete knowledge bases and sources"},
 
 		// Chat
 		{Resource: ResourceChat, Action: ActionRead, Description: "View chat conversations"},
@@ -264,6 +270,8 @@ func SystemRolePermissions() map[string][]string {
 		// Chatbot
 		"chatbot.keywords:read", "chatbot.keywords:write", "chatbot.keywords:delete",
 		"chatbot.ai:read", "chatbot.ai:write", "chatbot.ai:delete",
+		// Knowledge Bases
+		"knowledge_bases:read", "knowledge_bases:write", "knowledge_bases:delete",
 		// Chat
 		"chat:read", "chat:write", "chat.assign:write",
 		// Contacts

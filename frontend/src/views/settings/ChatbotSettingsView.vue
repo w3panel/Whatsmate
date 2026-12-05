@@ -97,6 +97,17 @@ const isAIEnabled = ref(false)
 
 const aiProviders = [
   { value: 'openai', label: 'OpenAI', models: ['gpt-4o', 'gpt-4o-mini', 'gpt-4-turbo', 'gpt-3.5-turbo'] },
+  {
+    value: 'openrouter',
+    label: 'OpenRouter (Free & Custom Models)',
+    models: [
+      'openrouter/free',
+      'google/gemma-4-26b-a4b-it:free',
+      'google/gemma-4-31b-it:free',
+      'nvidia/nemotron-3.5-lightning:free',
+      'baidu/ernie-5.5-flash-preview:free',
+    ]
+  },
   { value: 'anthropic', label: 'Anthropic', models: ['claude-3-5-sonnet-latest', 'claude-3-5-haiku-latest', 'claude-3-opus-latest'] },
   { value: 'google', label: 'Google AI', models: ['gemini-2.0-flash', 'gemini-2.0-flash-lite', 'gemini-1.5-flash', 'gemini-1.5-flash-8b'] }
 ]
@@ -105,6 +116,26 @@ const availableModels = computed(() => {
   const provider = aiProviders.find(p => p.value === aiSettings.value.ai_provider)
   return provider?.models || []
 })
+
+watch(
+  () => aiSettings.value.ai_provider,
+  (nextProvider, prevProvider) => {
+    if (isLoading.value || !nextProvider || nextProvider === prevProvider) return
+    if (nextProvider === 'openrouter') {
+      const nonOpenRouterModels = aiProviders
+        .filter(p => p.value !== 'openrouter')
+        .flatMap(p => p.models)
+      if (!aiSettings.value.ai_model || nonOpenRouterModels.includes(aiSettings.value.ai_model)) {
+        aiSettings.value.ai_model = 'openrouter/free'
+      }
+      if (!aiSettings.value.ai_max_tokens || aiSettings.value.ai_max_tokens <= 500) {
+        aiSettings.value.ai_max_tokens = 2048
+      }
+    } else if (nextProvider && !availableModels.value.includes(aiSettings.value.ai_model)) {
+      aiSettings.value.ai_model = availableModels.value[0] || ''
+    }
+  }
+)
 
 watch(isAIEnabled, (newValue) => {
   aiSettings.value.ai_enabled = newValue
@@ -697,7 +728,18 @@ function removeEscalationUser(userId: string) {
                   <div class="col-6">
                     <label data-field>
                       {{ $t('chatbotSettings.model') }}
-                      <select v-model="aiSettings.ai_model" :disabled="!aiSettings.ai_provider">
+                      <template v-if="aiSettings.ai_provider === 'openrouter'">
+                        <input
+                          v-model="aiSettings.ai_model"
+                          list="openrouter-models-list"
+                          placeholder="openrouter/free"
+                        />
+                        <datalist id="openrouter-models-list">
+                          <option v-for="model in availableModels" :key="model" :value="model" />
+                        </datalist>
+                        <small data-hint>{{ $t('chatbotSettings.openrouterModelHint') }}</small>
+                      </template>
+                      <select v-else v-model="aiSettings.ai_model" :disabled="!aiSettings.ai_provider">
                         <option value="">{{ $t('chatbotSettings.selectModel') }}...</option>
                         <option v-for="model in availableModels" :key="model" :value="model">{{ model }}</option>
                       </select>
@@ -711,7 +753,7 @@ function removeEscalationUser(userId: string) {
                 </label>
                 <label data-field>
                   {{ $t('chatbotSettings.maxTokens') }}
-                  <input v-model.number="aiSettings.ai_max_tokens" type="number" min="100" max="4000" />
+                  <input v-model.number="aiSettings.ai_max_tokens" type="number" min="100" max="8000" />
                 </label>
                 <label data-field>
                   {{ $t('chatbotSettings.systemPrompt') }}

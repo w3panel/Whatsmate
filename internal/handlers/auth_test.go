@@ -258,6 +258,59 @@ func TestApp_Register_InvalidRequestBody(t *testing.T) {
 	assert.Equal(t, fasthttp.StatusBadRequest, testutil.GetResponseStatusCode(req))
 }
 
+func TestApp_Register_NewWorkspace_Success(t *testing.T) {
+	app := newTestApp(t)
+	email := testutil.UniqueEmail("workspace")
+
+	req := testutil.NewJSONRequest(t, map[string]any{
+		"email":             email,
+		"password":          "securepassword123",
+		"full_name":         "Workspace Owner",
+		"organization_name": "Fresh Store Co",
+	})
+
+	err := app.Register(req)
+	require.NoError(t, err)
+	assert.Equal(t, fasthttp.StatusOK, testutil.GetResponseStatusCode(req))
+
+	var resp struct {
+		Status string `json:"status"`
+		Data   struct {
+			User struct {
+				ID             string `json:"id"`
+				Email          string `json:"email"`
+				OrganizationID string `json:"organization_id"`
+				IsSuperAdmin   bool   `json:"is_super_admin"`
+				Role           *struct {
+					Name        string `json:"name"`
+					Permissions []any  `json:"permissions"`
+				} `json:"role"`
+			} `json:"user"`
+		} `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(testutil.GetResponseBody(req), &resp))
+	assert.Equal(t, "success", resp.Status)
+	assert.Equal(t, email, resp.Data.User.Email)
+	assert.False(t, resp.Data.User.IsSuperAdmin)
+	require.NotNil(t, resp.Data.User.Role)
+	assert.Equal(t, "admin", resp.Data.User.Role.Name)
+	assert.NotEmpty(t, resp.Data.User.Role.Permissions)
+
+	orgID, err := uuid.Parse(resp.Data.User.OrganizationID)
+	require.NoError(t, err)
+
+	var org models.Organization
+	require.NoError(t, app.DB.Where("id = ?", orgID).First(&org).Error)
+	assert.Equal(t, "Fresh Store Co", org.Name)
+
+	var widgetCount int64
+	require.NoError(t, app.DB.Model(&models.Widget{}).Where("organization_id = ?", orgID).Count(&widgetCount).Error)
+	assert.Greater(t, widgetCount, int64(0))
+
+	assert.NotEmpty(t, testutil.GetResponseCookie(req, "whm_access"))
+	assert.NotEmpty(t, testutil.GetResponseCookie(req, "whm_refresh"))
+}
+
 func TestApp_RefreshToken_Success(t *testing.T) {
 	app := newTestApp(t)
 	org := testutil.CreateTestOrganization(t, app.DB)

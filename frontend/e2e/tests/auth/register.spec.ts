@@ -23,24 +23,25 @@ async function createOrgForRegister(api: ApiHelper, label: string): Promise<stri
 }
 
 test.describe('Register', () => {
-  test('should show invitation required message without org param', async ({ page }) => {
+  test('should display workspace signup form without org param', async ({ page }) => {
     await page.goto('/register')
 
-    await expect(page.locator('input#fullName')).not.toBeVisible()
-    await expect(page.locator('input#email')).not.toBeVisible()
-    await expect(page.locator('input#password')).not.toBeVisible()
-
-    await expect(page.locator('text=/invitation/i')).toBeVisible()
+    await expect(page.locator('input#organizationName')).toBeVisible()
+    await expect(page.locator('input#fullName')).toBeVisible()
+    await expect(page.locator('input#email')).toBeVisible()
+    await expect(page.locator('input#password')).toBeVisible()
+    await expect(page.locator('input#confirmPassword')).toBeVisible()
     await expect(page.getByRole('link', { name: /Sign in/i })).toBeVisible()
   })
 
-  test('should display registration form with org query param', async ({ page, request }) => {
+  test('should display invite registration form without workspace name when org query param is set', async ({ page, request }) => {
     const api = new ApiHelper(request)
     const orgId = await createOrgForRegister(api, 'display')
     test.skip(!orgId, 'Failed to set up test organization')
 
     await page.goto(`/register?org=${orgId}`)
 
+    await expect(page.locator('input#organizationName')).not.toBeVisible()
     await expect(page.locator('input#fullName')).toBeVisible()
     await expect(page.locator('input#email')).toBeVisible()
     await expect(page.locator('input#password')).toBeVisible()
@@ -92,10 +93,10 @@ test.describe('Register', () => {
 
     const toast = page.locator('.toast-container output')
     await expect(toast).toBeVisible({ timeout: 5000 })
-    await expect(toast).toContainText('at least 8 characters')
+    await expect(toast).toContainText('at least 12 characters')
   })
 
-  test('should navigate to login page from invitation required', async ({ page }) => {
+  test('should navigate to login page from workspace signup form', async ({ page }) => {
     await page.goto('/register')
     await page.getByRole('link', { name: /Sign in/i }).click()
     await expect(page).toHaveURL(/\/login/)

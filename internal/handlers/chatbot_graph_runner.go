@@ -660,14 +660,27 @@ func (a *App) execChatAIResponse(node *ChatNode, ctx *chatNodeCtx) (nodeOutcome,
 	}
 
 	userMessage := ctx.userInput
+	kbOpts := chatbotKnowledgeOptions{}
 	if tmpl := stringFromConfig(node.Config, "prompt_template", "prompt"); tmpl != "" {
 		if ctx.session.SessionData == nil {
 			ctx.session.SessionData = models.JSONB{}
 		}
 		userMessage = processTemplate(tmpl, ctx.session.SessionData)
+		if strings.TrimSpace(ctx.userInput) != "" {
+			kbOpts.QueryOverride = ctx.userInput
+		}
+	}
+	if enabled, ok := node.Config["use_knowledge_base"].(bool); ok && !enabled {
+		kbOpts.Disable = true
+	}
+	kbOpts.KnowledgeBaseID = parseNodeKBIDs(node.Config)
+	if topK := intFromConfig(node.Config, "knowledge_top_k", 0); topK > 0 {
+		kbOpts.TopK = topK
+	} else if topK := intFromConfig(node.Config, "top_k", 0); topK > 0 {
+		kbOpts.TopK = topK
 	}
 
-	answer, err := a.generateAIResponse(settings, ctx.session, userMessage)
+	answer, err := a.generateAIResponseWithKnowledge(settings, ctx.session, userMessage, kbOpts)
 	if err != nil {
 		a.Log.Error("ai_response node generateAIResponse failed",
 			"node", node.ID, "session", ctx.session.ID, "error", err)

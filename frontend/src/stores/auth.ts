@@ -137,8 +137,10 @@ export const useAuthStore = defineStore('auth', () => {
     email: string
     password: string
     full_name: string
-    organization_id: string
+    organization_id?: string
+    organization_name?: string
   }): Promise<void> {
+    localStorage.removeItem('selected_organization_id')
     const response = await api.post('/auth/register', data)
     setAuth({ user: response.data.data.user })
   }

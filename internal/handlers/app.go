@@ -34,6 +34,7 @@ type App struct {
 	QRClient          *waqr.Client
 	WSHub             *websocket.Hub
 	Queue             queue.Queue
+	KnowledgeQueue    queue.KnowledgeQueue
 	CampaignSubCancel context.CancelFunc
 	// HTTPClient is a shared HTTP client with connection pooling for external API calls
 	HTTPClient *http.Client

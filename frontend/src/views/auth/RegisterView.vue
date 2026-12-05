@@ -13,6 +13,7 @@ const router = useRouter()
 const route = useRoute()
 const authStore = useAuthStore()
 
+const organizationName = ref('')
 const fullName = ref('')
 const email = ref('')
 const password = ref('')
@@ -22,12 +23,12 @@ const isLoading = ref(false)
 const organizationId = computed(() => (route.query.org as string) || '')
 
 const handleRegister = async () => {
-  if (!organizationId.value) {
-    toast.error(t('auth.invitationRequired'))
+  if (!organizationId.value && !organizationName.value.trim()) {
+    toast.error(t('auth.fillAllFields'))
     return
   }
 
-  if (!fullName.value || !email.value || !password.value) {
+  if (!fullName.value.trim() || !email.value.trim() || !password.value) {
     toast.error(t('auth.fillAllFields'))
     return
   }
@@ -37,7 +38,7 @@ const handleRegister = async () => {
     return
   }
 
-  if (password.value.length < 8) {
+  if (password.value.length < 12) {
     toast.error(t('auth.passwordTooShort'))
     return
   }
@@ -46,10 +47,12 @@ const handleRegister = async () => {
 
   try {
     await authStore.register({
-      full_name: fullName.value,
-      email: email.value,
+      full_name: fullName.value.trim(),
+      email: email.value.trim(),
       password: password.value,
-      organization_id: organizationId.value
+      ...(organizationId.value
+        ? { organization_id: organizationId.value }
+        : { organization_name: organizationName.value.trim() }),
     })
     toast.success(t('auth.registrationSuccess'))
     router.push('/')
@@ -73,16 +76,18 @@ const handleRegister = async () => {
             <p class="text-light">{{ $t('auth.createAccountDesc', { name: branding.name }) }}</p>
           </header>
 
-          <!-- No org ID in URL — show invitation required message -->
-          <template v-if="!organizationId">
-            <p class="text-light align-center">{{ $t('auth.invitationRequired') }}</p>
-            <footer>
-              <RouterLink to="/login" class="button outline w-100">{{ $t('auth.signIn') }}</RouterLink>
-            </footer>
-          </template>
-
-          <!-- Has org ID — show registration form -->
-          <form v-else @submit.prevent="handleRegister">
+          <form @submit.prevent="handleRegister">
+            <label v-if="!organizationId" data-field>
+              {{ $t('auth.workspaceName') }}
+              <input
+                id="organizationName"
+                v-model="organizationName"
+                type="text"
+                :placeholder="$t('auth.workspaceNamePlaceholder')"
+                :disabled="isLoading"
+                autocomplete="organization"
+              />
+            </label>
             <label data-field>
               {{ $t('auth.fullName') }}
               <input

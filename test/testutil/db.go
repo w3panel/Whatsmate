@@ -46,6 +46,10 @@ func SetupTestDB(t *testing.T) *gorm.DB {
 			testDBInitErr = fmt.Errorf("failed to run migrations: %w", err)
 			return
 		}
+		if err := runKnowledgeDDL(testDB); err != nil {
+			testDBInitErr = fmt.Errorf("failed to setup knowledge base schema: %w", err)
+			return
+		}
 
 		// Clean up any existing data before tests start
 		cleanupTables(testDB)
@@ -128,13 +132,52 @@ func runMigrations(db *gorm.DB) error {
 		&models.CallPermission{},
 		// Audit
 		&models.AuditLog{},
+		// Knowledge Base
+		&models.KnowledgeBase{},
+		&models.KnowledgeSource{},
+		&models.KnowledgeDocument{},
+		&models.KnowledgeChunk{},
+		&models.KnowledgeBaseGrant{},
+		&models.KnowledgeIngestionJob{},
 	)
+}
+
+// runKnowledgeDDL enables pgvector and creates Knowledge Base columns/indexes.
+func runKnowledgeDDL(db *gorm.DB) error {
+	stmts := []string{
+		`CREATE EXTENSION IF NOT EXISTS vector`,
+		`ALTER TABLE knowledge_chunks ADD COLUMN IF NOT EXISTS search_vector tsvector GENERATED ALWAYS AS (to_tsvector('english', coalesce(content, ''))) STORED`,
+		`ALTER TABLE knowledge_chunks ADD COLUMN IF NOT EXISTS embedding vector`,
+		`CREATE INDEX IF NOT EXISTS idx_knowledge_bases_org_status ON knowledge_bases(organization_id, status) WHERE deleted_at IS NULL`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS idx_knowledge_bases_org_name ON knowledge_bases(organization_id, lower(name)) WHERE deleted_at IS NULL`,
+		`CREATE INDEX IF NOT EXISTS idx_knowledge_sources_kb_status ON knowledge_sources(organization_id, knowledge_base_id, status) WHERE deleted_at IS NULL`,
+		`CREATE INDEX IF NOT EXISTS idx_knowledge_documents_source_active ON knowledge_documents(organization_id, source_id, is_active, version) WHERE deleted_at IS NULL`,
+		`CREATE INDEX IF NOT EXISTS idx_knowledge_chunks_kb_doc_ver ON knowledge_chunks(organization_id, knowledge_base_id, document_id, version) WHERE deleted_at IS NULL`,
+		`CREATE INDEX IF NOT EXISTS idx_knowledge_chunks_search_vector ON knowledge_chunks USING GIN (search_vector)`,
+		`CREATE INDEX IF NOT EXISTS idx_knowledge_chunks_embedding_1536 ON knowledge_chunks USING hnsw ((embedding::vector(1536)) vector_cosine_ops) WHERE embedding IS NOT NULL AND embedding_dim = 1536 AND deleted_at IS NULL`,
+		`CREATE INDEX IF NOT EXISTS idx_knowledge_chunks_embedding_768 ON knowledge_chunks USING hnsw ((embedding::vector(768)) vector_cosine_ops) WHERE embedding IS NOT NULL AND embedding_dim = 768 AND deleted_at IS NULL`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS idx_knowledge_base_grants_unique ON knowledge_base_grants(organization_id, knowledge_base_id, module_key, agent_id, whats_app_account) WHERE deleted_at IS NULL`,
+		`CREATE INDEX IF NOT EXISTS idx_knowledge_ingestion_jobs_status ON knowledge_ingestion_jobs(organization_id, source_id, status, created_at DESC) WHERE deleted_at IS NULL`,
+	}
+	for _, s := range stmts {
+		if err := db.Exec(s).Error; err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // cleanupTables removes all data from tables (for PostgreSQL cleanup).
 // Uses TRUNCATE CASCADE to handle foreign key constraints properly.
 func cleanupTables(db *gorm.DB) {
 	tables := []string{
+		// Knowledge Base tables
+		"knowledge_ingestion_jobs",
+		"knowledge_chunks",
+		"knowledge_documents",
+		"knowledge_base_grants",
+		"knowledge_sources",
+		"knowledge_bases",
 		// Dashboard tables
 		"widgets",
 		// Catalog tables
@@ -187,6 +230,12 @@ func cleanupTables(db *gorm.DB) {
 // TruncateTables truncates all tables (PostgreSQL only, faster than DELETE).
 func TruncateTables(db *gorm.DB) {
 	tables := []string{
+		"knowledge_ingestion_jobs",
+		"knowledge_chunks",
+		"knowledge_documents",
+		"knowledge_base_grants",
+		"knowledge_sources",
+		"knowledge_bases",
 		"widgets",
 		"catalog_products",
 		"catalogs",

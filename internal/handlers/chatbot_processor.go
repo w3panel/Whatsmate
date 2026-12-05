@@ -842,19 +842,7 @@ type ApiResponse struct {
 // Mirrors fetchAPIContext in seeding implicit variables (phone_number) so flow-step
 // API templates can interpolate {{phone_number}} just like AI-context API templates.
 func (a *App) generateAIResponse(settings *models.ChatbotSettings, session *models.ChatbotSession, userMessage string) (string, error) {
-	// Build context from AIContext entries
-	contextData := a.buildAIContext(settings.OrganizationID, session, userMessage)
-
-	switch settings.AI.Provider {
-	case models.AIProviderOpenAI:
-		return a.generateOpenAIResponse(settings, session, userMessage, contextData)
-	case models.AIProviderAnthropic:
-		return a.generateAnthropicResponse(settings, session, userMessage, contextData)
-	case models.AIProviderGoogle:
-		return a.generateGoogleResponse(settings, session, userMessage, contextData)
-	default:
-		return "", fmt.Errorf("unsupported AI provider: %s", settings.AI.Provider)
-	}
+	return a.generateAIResponseWithKnowledge(settings, session, userMessage, chatbotKnowledgeOptions{})
 }
 
 // buildAIContext fetches and combines all AI context data
@@ -952,7 +940,30 @@ func (a *App) fetchAPIContext(apiConfig models.JSONB, session *models.ChatbotSes
 
 // generateOpenAIResponse generates a response using OpenAI API
 func (a *App) generateOpenAIResponse(settings *models.ChatbotSettings, session *models.ChatbotSession, userMessage string, contextData string) (string, error) {
-	url := "https://api.openai.com/v1/chat/completions"
+	return a.generateOpenAICompatibleResponse("OpenAI", "https://api.openai.com/v1/chat/completions", nil, settings, session, userMessage, contextData)
+}
+
+// generateOpenRouterResponse generates a response using OpenRouter's OpenAI-compatible API.
+func (a *App) generateOpenRouterResponse(settings *models.ChatbotSettings, session *models.ChatbotSession, userMessage string, contextData string) (string, error) {
+	extraHeaders := map[string]string{
+		"HTTP-Referer": "https://whatsmate.io",
+		"X-Title":      "WhatsMate",
+	}
+	return a.generateOpenAICompatibleResponse("OpenRouter", "https://openrouter.ai/api/v1/chat/completions", extraHeaders, settings, session, userMessage, contextData)
+}
+
+func (a *App) generateOpenAICompatibleResponse(
+	providerLabel, url string,
+	extraHeaders map[string]string,
+	settings *models.ChatbotSettings,
+	session *models.ChatbotSession,
+	userMessage string,
+	contextData string,
+) (string, error) {
+	model := strings.TrimSpace(settings.AI.Model)
+	if model == "" && settings.AI.Provider == models.AIProviderOpenRouter {
+		model = "openrouter/free"
+	}
 
 	// Build messages array
 	messages := []map[string]string{}
@@ -996,63 +1007,131 @@ func (a *App) generateOpenAIResponse(settings *models.ChatbotSettings, session *
 		"content": userMessage,
 	})
 
-	payload := map[string]any{
-		"model":      settings.AI.Model,
-		"messages":   messages,
-		"max_tokens": settings.AI.MaxTokens,
+	maxTokens := settings.AI.MaxTokens
+	if maxTokens <= 0 {
+		maxTokens = 500
+	}
+	if settings.AI.Provider == models.AIProviderOpenRouter && maxTokens < 2048 {
+		maxTokens = 2048
 	}
 
-	if settings.AI.Temperature > 0 {
-		payload["temperature"] = settings.AI.Temperature
+	buildAndSend := func(tokens int, reasoningEffort string, includeReasoning bool) (int, []byte, error) {
+		payload := map[string]any{
+			"model":      model,
+			"messages":   messages,
+			"max_tokens": tokens,
+		}
+		if settings.AI.Temperature > 0 {
+			payload["temperature"] = settings.AI.Temperature
+		}
+		if includeReasoning && settings.AI.Provider == models.AIProviderOpenRouter {
+			payload["reasoning"] = map[string]any{
+				"effort":  reasoningEffort,
+				"exclude": true,
+			}
+		}
+
+		jsonPayload, err := json.Marshal(payload)
+		if err != nil {
+			return 0, nil, fmt.Errorf("failed to marshal payload: %w", err)
+		}
+
+		req, err := http.NewRequest("POST", url, bytes.NewBuffer(jsonPayload))
+		if err != nil {
+			return 0, nil, fmt.Errorf("failed to create request: %w", err)
+		}
+
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+settings.AI.APIKey)
+		for k, v := range extraHeaders {
+			req.Header.Set(k, v)
+		}
+
+		resp, err := a.HTTPClient.Do(req)
+		if err != nil {
+			return 0, nil, fmt.Errorf("request failed: %w", err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4*1024*1024))
+		return resp.StatusCode, body, nil
 	}
 
-	jsonPayload, err := json.Marshal(payload)
+	useReasoning := settings.AI.Provider == models.AIProviderOpenRouter
+	statusCode, body, err := buildAndSend(maxTokens, "low", useReasoning)
 	if err != nil {
-		return "", fmt.Errorf("failed to marshal payload: %w", err)
+		return "", err
+	}
+	// Some strict upstream endpoints behind OpenRouter reject the reasoning object; retry without it.
+	if statusCode == http.StatusBadRequest && useReasoning {
+		useReasoning = false
+		statusCode, body, err = buildAndSend(maxTokens, "", false)
+		if err != nil {
+			return "", err
+		}
 	}
 
-	req, err := http.NewRequest("POST", url, bytes.NewBuffer(jsonPayload))
-	if err != nil {
-		return "", fmt.Errorf("failed to create request: %w", err)
-	}
-
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+settings.AI.APIKey)
-
-	resp, err := a.HTTPClient.Do(req)
-	if err != nil {
-		return "", fmt.Errorf("request failed: %w", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	body, _ := io.ReadAll(resp.Body)
-
-	if resp.StatusCode != 200 {
+	if statusCode != http.StatusOK {
 		var errResp struct {
 			Error struct {
 				Message string `json:"message"`
 			} `json:"error"`
 		}
 		_ = json.Unmarshal(body, &errResp)
-		return "", fmt.Errorf("OpenAI API error: %s", errResp.Error.Message)
+		return "", fmt.Errorf("%s API error: %s", providerLabel, errResp.Error.Message)
 	}
 
-	var result struct {
+	type openAICompatResult struct {
+		Model   string `json:"model"`
 		Choices []struct {
-			Message struct {
-				Content string `json:"content"`
+			FinishReason string `json:"finish_reason"`
+			Message      struct {
+				Content   string `json:"content"`
+				Reasoning string `json:"reasoning"`
 			} `json:"message"`
 		} `json:"choices"`
 	}
+
+	var result openAICompatResult
 	if err := json.Unmarshal(body, &result); err != nil {
 		return "", fmt.Errorf("failed to parse response: %w", err)
 	}
 
 	if len(result.Choices) > 0 {
-		return strings.TrimSpace(result.Choices[0].Message.Content), nil
+		text := strings.TrimSpace(result.Choices[0].Message.Content)
+		if text != "" {
+			return text, nil
+		}
+
+		// OpenRouter free router models frequently consume small token caps in thinking.
+		// Retry once with a larger token cap and minimal reasoning effort before failing.
+		if settings.AI.Provider == models.AIProviderOpenRouter {
+			retryTokens := maxTokens * 2
+			if retryTokens < 4096 {
+				retryTokens = 4096
+			}
+			a.Log.Warn("OpenRouter returned empty content; retrying with higher token budget",
+				"requested_model", model,
+				"response_model", result.Model,
+				"finish_reason", result.Choices[0].FinishReason,
+				"has_reasoning", result.Choices[0].Message.Reasoning != "")
+
+			retryStatus, retryBody, retryErr := buildAndSend(retryTokens, "minimal", useReasoning)
+			if retryErr == nil && retryStatus == http.StatusOK {
+				var retryResult openAICompatResult
+				if json.Unmarshal(retryBody, &retryResult) == nil && len(retryResult.Choices) > 0 {
+					if retryText := strings.TrimSpace(retryResult.Choices[0].Message.Content); retryText != "" {
+						return retryText, nil
+					}
+					result = retryResult
+				}
+			}
+		}
+
+		return "", fmt.Errorf("%s returned empty content (model=%s, finish_reason=%s)", providerLabel, result.Model, result.Choices[0].FinishReason)
 	}
 
-	return "", fmt.Errorf("no response from OpenAI")
+	return "", fmt.Errorf("no response from %s", providerLabel)
 }
 
 // generateAnthropicResponse generates a response using Anthropic API

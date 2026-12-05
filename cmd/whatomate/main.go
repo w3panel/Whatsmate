@@ -172,9 +172,10 @@ func runServer(args []string) {
 	}
 	lo.Info("Connected to Redis")
 
-	// Initialize job queue
+	// Initialize job queues
 	jobQueue := queue.NewRedisQueue(rdb, lo)
-	lo.Info("Job queue initialized")
+	knowledgeQueue := queue.NewKnowledgeRedisQueue(rdb, lo)
+	lo.Info("Job queues initialized")
 
 	// Initialize Fastglue
 	g := fastglue.NewGlue()
@@ -195,26 +196,27 @@ func runServer(args []string) {
 	httpClient := safehttp.NewClient(cfg.Server.OutboundAllow, 30*time.Second)
 
 	app := &handlers.App{
-		Config:     cfg,
-		DB:         db,
-		Redis:      rdb,
-		Log:        lo,
-		WhatsApp:   waClient,
-		QRClient:   waqr.New(lo),
-		WSHub:      wsHub,
-		Queue:      jobQueue,
-		HTTPClient: httpClient,
+		Config:         cfg,
+		DB:             db,
+		Redis:          rdb,
+		Log:            lo,
+		WhatsApp:       waClient,
+		QRClient:       waqr.New(lo),
+		WSHub:          wsHub,
+		Queue:          jobQueue,
+		KnowledgeQueue: knowledgeQueue,
+		HTTPClient:     httpClient,
 	}
 
-	// Initialize S3 client for call recordings (optional)
+	// Initialize S3 client (for call recordings and/or Knowledge Base S3 storage)
 	var s3Client *storage.S3Client
-	if cfg.Calling.RecordingEnabled && cfg.Storage.S3Bucket != "" {
+	if cfg.Storage.S3Bucket != "" && (cfg.Storage.Type == "s3" || cfg.Calling.RecordingEnabled) {
 		var err error
 		s3Client, err = storage.NewS3Client(&cfg.Storage)
 		if err != nil {
-			lo.Warn("Failed to initialize S3 client for recordings, recording disabled", "error", err)
+			lo.Warn("Failed to initialize S3 client, S3 storage disabled", "error", err)
 		} else {
-			lo.Info("S3 client initialized for call recordings", "bucket", cfg.Storage.S3Bucket)
+			lo.Info("S3 client initialized", "bucket", cfg.Storage.S3Bucket)
 		}
 	}
 
@@ -281,6 +283,7 @@ func runServer(args []string) {
 
 	// Start embedded workers
 	var workers []*worker.Worker
+	var kbWorkers []*worker.KnowledgeWorker
 	var workerCancel context.CancelFunc
 	if *numWorkers > 0 {
 		var workerCtx context.Context
@@ -298,6 +301,18 @@ func runServer(args []string) {
 				lo.Info("Worker started", "worker_num", workerNum)
 				if err := w.Run(workerCtx); err != nil && err != context.Canceled {
 					lo.Error("Worker error", "error", err, "worker_num", workerNum)
+				}
+			}()
+
+			kw, err := worker.NewKnowledgeWorker(cfg, db, rdb, s3Client, httpClient, lo)
+			if err != nil {
+				lo.Fatal("Failed to create knowledge worker", "error", err, "worker_num", i+1)
+			}
+			kbWorkers = append(kbWorkers, kw)
+			go func() {
+				lo.Info("Knowledge worker started", "worker_num", workerNum)
+				if err := kw.Run(workerCtx); err != nil && err != context.Canceled {
+					lo.Error("Knowledge worker error", "error", err, "worker_num", workerNum)
 				}
 			}()
 		}
@@ -330,6 +345,9 @@ func runServer(args []string) {
 		workerCancel()
 		for _, w := range workers {
 			_ = w.Close()
+		}
+		for _, kw := range kbWorkers {
+			_ = kw.Close()
 		}
 		lo.Info("Workers stopped")
 	}
@@ -401,8 +419,19 @@ func runWorker(args []string) {
 	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
 
 	// Create and run workers
+	var s3Client *storage.S3Client
+	if cfg.Storage.Type == "s3" && cfg.Storage.S3Bucket != "" {
+		if sc, scErr := storage.NewS3Client(&cfg.Storage); scErr != nil {
+			lo.Warn("Failed to initialize S3 client for worker", "error", scErr)
+		} else {
+			s3Client = sc
+		}
+	}
+	httpClient := safehttp.NewClient(cfg.Server.OutboundAllow, 30*time.Second)
+
 	workers := make([]*worker.Worker, *workerCount)
-	errCh := make(chan error, *workerCount)
+	kbWorkers := make([]*worker.KnowledgeWorker, *workerCount)
+	errCh := make(chan error, *workerCount*2)
 
 	for i := 0; i < *workerCount; i++ {
 		w, err := worker.New(cfg, db, rdb, lo)
@@ -414,6 +443,17 @@ func runWorker(args []string) {
 		go func(workerNum int) {
 			lo.Info("Worker started", "worker_num", workerNum)
 			errCh <- w.Run(ctx)
+		}(i + 1)
+
+		kw, err := worker.NewKnowledgeWorker(cfg, db, rdb, s3Client, httpClient, lo)
+		if err != nil {
+			lo.Fatal("Failed to create knowledge worker", "error", err, "worker_num", i+1)
+		}
+		kbWorkers[i] = kw
+
+		go func(workerNum int) {
+			lo.Info("Knowledge worker started", "worker_num", workerNum)
+			errCh <- kw.Run(ctx)
 		}(i + 1)
 	}
 
@@ -437,6 +477,13 @@ func runWorker(args []string) {
 		if w != nil {
 			if err := w.Close(); err != nil {
 				lo.Error("Error closing worker", "error", err)
+			}
+		}
+	}
+	for _, kw := range kbWorkers {
+		if kw != nil {
+			if err := kw.Close(); err != nil {
+				lo.Error("Error closing knowledge worker", "error", err)
 			}
 		}
 	}
@@ -731,6 +778,25 @@ func setupRoutes(g *fastglue.Fastglue, app *handlers.App, lo logf.Logger, basePa
 	g.PUT("/api/chatbot/ai-contexts/{id}", app.UpdateAIContext)
 	g.DELETE("/api/chatbot/ai-contexts/{id}", app.DeleteAIContext)
 
+	// Knowledge Bases
+	g.GET("/api/knowledge-bases", app.ListKnowledgeBases)
+	g.POST("/api/knowledge-bases", app.CreateKnowledgeBase)
+	g.GET("/api/knowledge-bases/{id}", app.GetKnowledgeBase)
+	g.PUT("/api/knowledge-bases/{id}", app.UpdateKnowledgeBase)
+	g.DELETE("/api/knowledge-bases/{id}", app.DeleteKnowledgeBase)
+	g.GET("/api/knowledge-bases/{id}/access", app.GetKnowledgeBaseAccess)
+	g.PUT("/api/knowledge-bases/{id}/access", app.UpdateKnowledgeBaseAccess)
+	g.POST("/api/knowledge-bases/{id}/test-search", app.TestSearchKnowledgeBase)
+	g.GET("/api/knowledge-bases/{id}/sources", app.ListKnowledgeSources)
+	g.POST("/api/knowledge-bases/{id}/sources/files", app.UploadKnowledgeFileSource)
+	g.POST("/api/knowledge-bases/{id}/sources/text", app.CreateKnowledgeTextSource)
+	g.POST("/api/knowledge-bases/{id}/sources/urls", app.CreateKnowledgeURLSource)
+	g.GET("/api/knowledge-sources/{id}", app.GetKnowledgeSource)
+	g.DELETE("/api/knowledge-sources/{id}", app.DeleteKnowledgeSource)
+	g.POST("/api/knowledge-sources/{id}/retry", app.RetryKnowledgeSource)
+	g.POST("/api/knowledge-sources/{id}/reindex", app.ReindexKnowledgeSource)
+	g.POST("/api/knowledge-sources/{id}/recrawl", app.RecrawlKnowledgeSource)
+
 	// Agent Transfers
 	g.GET("/api/chatbot/transfers", app.ListAgentTransfers)
 	g.POST("/api/chatbot/transfers", app.CreateAgentTransfer)
@@ -826,6 +892,18 @@ func setupRoutes(g *fastglue.Fastglue, app *handlers.App, lo logf.Logger, basePa
 	g.DELETE("/api/custom-actions/{id}", app.DeleteCustomAction)
 	g.POST("/api/custom-actions/{id}/execute", app.ExecuteCustomAction)
 	g.GET("/api/custom-actions/redirect/{token}", app.CustomActionRedirect)
+
+	// Integration Hub (Shopify, WooCommerce, ERP, CRM, Custom REST)
+	g.GET("/api/integrations/connectors", app.ListIntegrationConnectors)
+	g.GET("/api/integrations/connections", app.ListIntegrationConnections)
+	g.POST("/api/integrations/connections", app.CreateIntegrationConnection)
+	g.PUT("/api/integrations/connections/{id}", app.UpdateIntegrationConnection)
+	g.DELETE("/api/integrations/connections/{id}", app.DeleteIntegrationConnection)
+	g.POST("/api/integrations/connections/{id}/test", app.TestIntegrationConnection)
+	g.POST("/api/integrations/connections/{id}/sync", app.SyncIntegrationConnection)
+	g.GET("/api/integrations/connections/{id}/sync-jobs", app.ListIntegrationSyncJobs)
+	g.GET("/api/integrations/normalized/products", app.ListNormalizedProducts)
+	g.GET("/api/integrations/normalized/orders", app.ListNormalizedOrders)
 
 	// IVR Flows
 	g.GET("/api/ivr-flows", app.ListIVRFlows)
