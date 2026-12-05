@@ -5,6 +5,7 @@ import (
 	"crypto/subtle"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/shridarpatil/whatomate/internal/models"
@@ -19,6 +20,17 @@ func (a *App) qrClient() *waqr.Client {
 		return a.QRClient
 	}
 	return waqr.New(a.Log)
+}
+
+func (a *App) qrGatewayContext() (context.Context, context.CancelFunc) {
+	timeout := 60 * time.Second
+	if a.Config != nil && a.Config.Server.WriteTimeout > 5 {
+		srvTimeout := time.Duration(a.Config.Server.WriteTimeout-3) * time.Second
+		if srvTimeout < timeout {
+			timeout = srvTimeout
+		}
+	}
+	return context.WithTimeout(context.Background(), timeout)
 }
 
 func (a *App) resolveQRGatewayConfig(account *models.WhatsAppAccount) (waqr.GatewayConfig, error) {
@@ -194,12 +206,43 @@ func (a *App) CreateQRAccount(r *fastglue.Request) error {
 		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, "Failed to create QR account (name may already be in use)", nil, "")
 	}
 
-	sessionInfo, startErr := a.qrClient().StartSession(context.Background(), gwCfg, sessionName, a.qrWebhookURL(r))
+	gwCtx, cancel := a.qrGatewayContext()
+	defer cancel()
+
+	sessionInfo, startErr := a.qrClient().StartSession(gwCtx, gwCfg, sessionName, a.qrWebhookURL(r))
 	if startErr != nil {
 		// Roll back the account row so the user isn't left with a broken record.
 		a.DB.Unscoped().Delete(&account)
 		a.Log.Error("Failed to start QR gateway session", "error", startErr, "session", sessionName)
 		return r.SendErrorEnvelope(fasthttp.StatusBadGateway, fmt.Sprintf("Failed to start QR gateway session: %s", startErr.Error()), nil, "")
+	}
+
+	// WAHA Core falls back to the single "default" session name; persist that resolved name
+	// so status checks, sends, and webhooks route to the right account.
+	if sessionInfo != nil && sessionInfo.Session != "" && sessionInfo.Session != account.GatewaySession {
+		var existingCount int64
+		q := a.DB.Model(&models.WhatsAppAccount{}).
+			Where("connection_type = ? AND gateway_session = ? AND id <> ?", models.ConnectionTypeQR, sessionInfo.Session, account.ID)
+		if account.GatewayURL != "" {
+			q = q.Where("gateway_url = ?", account.GatewayURL)
+		} else {
+			q = q.Where("gateway_url = '' OR gateway_url IS NULL")
+		}
+		q.Count(&existingCount)
+		if existingCount > 0 {
+			a.DB.Unscoped().Delete(&account)
+			return r.SendErrorEnvelope(fasthttp.StatusConflict, "Your WAHA Core gateway only supports one session ('default'), which is already linked to another WhatsApp account. Remove or disconnect the existing QR account first, or upgrade to WAHA Plus for multiple sessions.", nil, "")
+		}
+
+		oldSession := account.GatewaySession
+		account.GatewaySession = sessionInfo.Session
+		account.PhoneID = sessionInfo.Session
+		_ = a.DB.Model(&account).Updates(map[string]any{
+			"gateway_session": sessionInfo.Session,
+			"phone_id":        sessionInfo.Session,
+		}).Error
+		a.InvalidateQRSessionCache(oldSession)
+		a.InvalidateQRSessionCache(account.GatewaySession)
 	}
 
 	a.syncAccountFromQRSession(&account, sessionInfo)
@@ -280,7 +323,10 @@ func (a *App) ReconnectQRSession(r *fastglue.Request) error {
 		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, err.Error(), nil, "")
 	}
 
-	sessionInfo, err := a.qrClient().StartSession(context.Background(), gwCfg, account.GatewaySession, a.qrWebhookURL(r))
+	gwCtx, cancel := a.qrGatewayContext()
+	defer cancel()
+
+	sessionInfo, err := a.qrClient().StartSession(gwCtx, gwCfg, account.GatewaySession, a.qrWebhookURL(r))
 	if err != nil {
 		a.Log.Error("Failed to reconnect QR session", "error", err, "account", account.Name)
 		return r.SendErrorEnvelope(fasthttp.StatusBadGateway, fmt.Sprintf("Failed to reconnect QR session: %s", err.Error()), nil, "")

@@ -16,9 +16,12 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      waha:
+        condition: service_started
     env_file:
       - .env
     environment:
+      WHATSMATE_SERVER__WRITE_TIMEOUT: ${WHATSMATE_SERVER__WRITE_TIMEOUT:-120}
       WHATSMATE_QR_GATEWAY__ENABLED: ${WHATSMATE_QR_GATEWAY__ENABLED:-true}
       WHATSMATE_QR_GATEWAY__PROVIDER: ${WHATSMATE_QR_GATEWAY__PROVIDER:-waha}
       WHATSMATE_QR_GATEWAY__BASE_URL: ${WHATSMATE_QR_GATEWAY__BASE_URL:-http://waha:3000}

@@ -200,29 +200,52 @@ func (c *Client) StartSession(ctx context.Context, cfg GatewayConfig, session, w
 	}
 }
 
-func (c *Client) startWAHASession(ctx context.Context, cfg GatewayConfig, session, webhookURL string) (*SessionInfo, error) {
+func buildWAHASessionPayload(session, webhookURL, webhookSecret string) map[string]any {
 	webhookCfg := map[string]any{
 		"url":    webhookURL,
 		"events": []string{"session.status", "message", "message.ack", "message.reaction"},
 	}
-	if cfg.WebhookSecret != "" {
+	if webhookSecret != "" {
 		webhookCfg["customHeaders"] = []map[string]string{
-			{"name": "X-QR-Webhook-Secret", "value": cfg.WebhookSecret},
+			{"name": "X-QR-Webhook-Secret", "value": webhookSecret},
 		}
 	}
 
-	payload := map[string]any{
+	return map[string]any{
 		"name":  session,
 		"start": true,
 		"config": map[string]any{
 			"webhooks": []any{webhookCfg},
 		},
 	}
+}
+
+func isWAHACoreDefaultSessionError(status int, body []byte) bool {
+	if status != http.StatusUnprocessableEntity && status != http.StatusForbidden {
+		return false
+	}
+	lower := strings.ToLower(string(body))
+	return strings.Contains(lower, "default") && (strings.Contains(lower, "waha core") || strings.Contains(lower, "only"))
+}
+
+func (c *Client) startWAHASession(ctx context.Context, cfg GatewayConfig, session, webhookURL string) (*SessionInfo, error) {
+	payload := buildWAHASessionPayload(session, webhookURL, cfg.WebhookSecret)
 
 	body, status, _, err := c.doRequest(ctx, cfg, http.MethodPost, "/api/sessions", payload)
 	if err != nil {
 		return nil, err
 	}
+
+	// WAHA Core (free tier) only permits a single session named "default".
+	if session != "default" && isWAHACoreDefaultSessionError(status, body) {
+		session = "default"
+		payload = buildWAHASessionPayload(session, webhookURL, cfg.WebhookSecret)
+		body, status, _, err = c.doRequest(ctx, cfg, http.MethodPost, "/api/sessions", payload)
+		if err != nil {
+			return nil, err
+		}
+	}
+
 	// WAHA returns 422/409 if the session already exists; in that case update/start it.
 	if status == http.StatusConflict || status == http.StatusUnprocessableEntity {
 		_, _, _, _ = c.doRequest(ctx, cfg, http.MethodPut, "/api/sessions/"+url.PathEscape(session), payload)
@@ -231,6 +254,11 @@ func (c *Client) startWAHASession(ctx context.Context, cfg GatewayConfig, sessio
 			return nil, startErr
 		}
 		if err := requireSuccess(startStatus, startBody, "start WAHA session"); err != nil {
+			if startStatus == http.StatusConflict || startStatus == http.StatusUnprocessableEntity {
+				if info, statusErr := c.GetQRCode(ctx, cfg, session); statusErr == nil {
+					return info, nil
+				}
+			}
 			return nil, err
 		}
 	} else if err := requireSuccess(status, body, "create WAHA session"); err != nil {

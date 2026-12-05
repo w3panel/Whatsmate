@@ -276,3 +276,66 @@ func TestApp_QRWebhookHandler_And_OutgoingSend(t *testing.T) {
 	assert.Equal(t, []string{"Hello Bob!"}, gw.sentText)
 	gw.mu.Unlock()
 }
+
+func TestApp_CreateQRAccount_WAHACoreDefaultSessionFallback(t *testing.T) {
+	t.Parallel()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/sessions":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			name, _ := body["name"].(string)
+			if name != "default" {
+				w.WriteHeader(http.StatusUnprocessableEntity)
+				_, _ = w.Write([]byte(`{"statusCode":422,"message":"WAHA Core support only 'default' session"}`))
+				return
+			}
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"name":"default","status":"SCAN_QR_CODE"}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/sessions/default":
+			_, _ = w.Write([]byte(`{"name":"default","status":"SCAN_QR_CODE"}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/default/auth/qr" && r.URL.Query().Get("format") == "image":
+			_, _ = w.Write([]byte(`{"mimetype":"image/png","data":"iVBORw0KGgo="}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/default/auth/qr" && r.URL.Query().Get("format") == "raw":
+			_, _ = w.Write([]byte(`{"value":"2@core-qr"}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	app := newTestApp(t)
+	app.QRClient = waqr.New(logf.New(logf.Opts{Level: logf.ErrorLevel}))
+	app.Config.QRGateway = config.QRGatewayConfig{
+		Enabled:  true,
+		Provider: waqr.ProviderWAHA,
+		BaseURL:  srv.URL,
+	}
+
+	org := testutil.CreateTestOrganization(t, app.DB)
+	user := createAdminUser(t, app, org.ID)
+
+	firstReq := testutil.NewJSONRequest(t, map[string]any{"name": "Primary Core QR"})
+	testutil.SetAuthContext(firstReq, org.ID, user.ID)
+	require.NoError(t, app.CreateQRAccount(firstReq))
+	assert.Equal(t, fasthttp.StatusOK, testutil.GetResponseStatusCode(firstReq))
+
+	var firstResp struct {
+		Account handlers.AccountResponse `json:"account"`
+		Session waqr.SessionInfo         `json:"session"`
+	}
+	testutil.ParseEnvelopeResponse(t, firstReq, &firstResp)
+	assert.Equal(t, "default", firstResp.Account.GatewaySession)
+	assert.Equal(t, "2@core-qr", firstResp.Session.QRCode)
+
+	// A second account on the same WAHA Core server should fail cleanly with 409 and roll back.
+	secondReq := testutil.NewJSONRequest(t, map[string]any{"name": "Second Core QR"})
+	testutil.SetAuthContext(secondReq, org.ID, user.ID)
+	require.NoError(t, app.CreateQRAccount(secondReq))
+	assert.Equal(t, fasthttp.StatusConflict, testutil.GetResponseStatusCode(secondReq))
+
+	var count int64
+	app.DB.Unscoped().Model(&models.WhatsAppAccount{}).Where("organization_id = ?", org.ID).Count(&count)
+	assert.Equal(t, int64(1), count)
+}

@@ -193,3 +193,42 @@ func TestParseWebhookPayload_WAHA_And_Evolution(t *testing.T) {
 	assert.Equal(t, "evo-msg-9", events[0].MessageID)
 	assert.Equal(t, "read", events[0].AckStatus)
 }
+
+func TestClient_WAHA_CoreDefaultSessionFallback(t *testing.T) {
+	var createdNames []string
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/sessions":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			name, _ := body["name"].(string)
+			createdNames = append(createdNames, name)
+			if name != "default" {
+				w.WriteHeader(http.StatusUnprocessableEntity)
+				_, _ = w.Write([]byte(`{"statusCode":422,"message":"WAHA Core support only 'default' session"}`))
+				return
+			}
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"name":"default","status":"SCAN_QR_CODE"}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/sessions/default":
+			_, _ = w.Write([]byte(`{"name":"default","status":"SCAN_QR_CODE"}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/default/auth/qr" && r.URL.Query().Get("format") == "image":
+			_, _ = w.Write([]byte(`{"mimetype":"image/png","data":"iVBORw0KGgo="}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/default/auth/qr" && r.URL.Query().Get("format") == "raw":
+			_, _ = w.Write([]byte(`{"value":"2@core-qr"}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	client := waqr.New(logf.New(logf.Opts{Level: logf.ErrorLevel}))
+	cfg := waqr.GatewayConfig{Provider: waqr.ProviderWAHA, BaseURL: srv.URL}
+
+	info, err := client.StartSession(context.Background(), cfg, "wm_custom123", "https://example.com/api/qr-webhook")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"wm_custom123", "default"}, createdNames)
+	assert.Equal(t, "default", info.Session)
+	assert.Equal(t, "2@core-qr", info.QRCode)
+}
