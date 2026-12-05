@@ -18,6 +18,12 @@ services:
         condition: service_healthy
     env_file:
       - .env
+    environment:
+      WHATSMATE_QR_GATEWAY__ENABLED: ${WHATSMATE_QR_GATEWAY__ENABLED:-true}
+      WHATSMATE_QR_GATEWAY__PROVIDER: ${WHATSMATE_QR_GATEWAY__PROVIDER:-waha}
+      WHATSMATE_QR_GATEWAY__BASE_URL: ${WHATSMATE_QR_GATEWAY__BASE_URL:-http://waha:3000}
+      WHATSMATE_QR_GATEWAY__API_KEY: ${WHATSMATE_QR_GATEWAY__API_KEY:-${WAHA_API_KEY:-whatsmate-waha-local-key}}
+      WHATSMATE_QR_GATEWAY__WEBHOOK_URL: ${WHATSMATE_QR_GATEWAY__WEBHOOK_URL:-http://app:8080/api/qr-webhook}
     volumes:
       - uploads-data:/app/uploads:rw
     command: ["server", "-migrate", "-config", "/app/config.toml"]
@@ -60,11 +66,10 @@ services:
     volumes:
       - redis-data:/data
 
-  # Optional WhatsApp Web QR Gateway (start with: docker compose --profile qr up -d)
+  # WhatsApp Web QR Gateway (WAHA)
   waha:
     image: devlikeapro/waha:latest
     container_name: whatsmate_waha
-    profiles: ["qr"]
     restart: unless-stopped
     ports:
       - "127.0.0.1:${WAHA_PORT:-3000}:3000"
